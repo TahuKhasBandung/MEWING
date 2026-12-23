@@ -63,6 +63,12 @@ fn ask_prompt<R: BufRead, Wr: Write>(r: &mut R, w: &mut Wr, p: &str) -> String {
     ask(r)
 }
 
+fn clear<Wr: Write>(w: &mut Wr) {
+    // ganti layar (bukan scroll ke bawah)
+    let _ = write!(w, "\x1b[2J\x1b[H");
+    let _ = w.flush();
+}
+
 fn pause<R: BufRead, Wr: Write>(r: &mut R, w: &mut Wr) {
     let _ = write!(w, "\nPress any key to back on menu");
     let _ = w.flush();
@@ -356,6 +362,7 @@ fn seen_users(ctx: &Ctx, proto: &str) -> Vec<(String, String)> {
 
 fn proto_submenu<R: BufRead, Wr: Write>(r: &mut R, w: &mut Wr, ctx: &Ctx, proto: &str) {
     loop {
+        clear(w);
         manager_frame(w, &format!("{} MANAGER", proto.to_uppercase()));
         let ch = ask_prompt(r, w, "Select menu : ");
         if ch.eq_ignore_ascii_case("x") || ch.is_empty() {
@@ -527,6 +534,7 @@ fn ssh_update<F: FnOnce(&mut ssh::SshEntry)>(db: &std::path::Path, user: &str, f
 fn ssh_submenu<R: BufRead, Wr: Write>(r: &mut R, w: &mut Wr, ctx: &Ctx) {
     let db = ctx.db_dir.join("ssh/.ssh.db");
     loop {
+        clear(w);
         manager_frame(w, "SSH MANAGER");
         let ch = ask_prompt(r, w, "Select menu : ");
         if ch.eq_ignore_ascii_case("x") || ch.is_empty() {
@@ -969,6 +977,7 @@ fn step<R: BufRead, Wr: Write>(r: &mut R, w: &mut Wr, ctx: &Ctx, ch: &str) -> st
 /// Run the menu loop until `q`/`0` or EOF.
 pub fn run_ctx<R: BufRead, Wr: Write>(r: &mut R, w: &mut Wr, ctx: &Ctx) -> std::io::Result<()> {
     loop {
+        clear(w);
         draw(w, ctx);
         let _ = write!(w, "Select menu : ");
         let _ = w.flush();

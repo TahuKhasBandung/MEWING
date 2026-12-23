@@ -247,3 +247,13 @@ dengan `systemd-run --on-active=Nmin --unit=trial-<proto>-<user>` yang menjalank
 `vpnctl accounts remove --proto <p> --user <u>` (SSH: `vpnctl ssh remove --user u --system`).
 Semua pause menu berbunyi `Press any key to back on menu` dan di TTY menunggu satu tombol
 (`stty -icanon`) tanpa Enter; pada input pipa/tes cukup satu baris.
+
+
+## Auto-menu saat login + ganti layar (tahap 17)
+
+- `/root/.profile` menjalankan `/usr/local/sbin/menu` otomatis saat login SSH interaktif
+  (`[ -t 1 ] && [ -n "$SSH_CONNECTION" ] && [ -z "$VPNCTL_MENU_SHOWN" ]`), sekali per sesi
+  (env `VPNCTL_MENU_SHOWN=1` mencegah jalan lagi di subshell). Backup: `/root/.profile.bak-*`.
+- Setiap redraw dashboard/MANAGER menulis `\x1b[2J\x1b[H` (clear) sehingga layar baru
+  MENGGANTI layar lama, bukan menumpuk ke bawah. Exit manager (`x`) → dashboard bersih lagi;
+  `q` → keluar.

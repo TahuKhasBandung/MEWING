@@ -11,6 +11,7 @@ mod limit;
 mod quota;
 mod ops;
 mod menu;
+mod pybridge;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -712,6 +713,46 @@ fn main() {
         "quota" => quota_cmd(&args[1..]),
         "expire" => expire_cmd(&args[1..]),
         "backup" | "restore" | "clearlog" | "domain" | "autokill" => util_cmd(&args[0], &args[1..]),
+        "py" => {
+            let Some(target) = args.get(1) else {
+                eprintln!("pakai: vpnctl py <module|file.py> [args...]");
+                std::process::exit(2);
+            };
+            let rest: Vec<String> = args[2..].to_vec();
+            match pybridge::run_target(target, &rest) {
+                Ok(r) => {
+                    print!("{}", r.stdout);
+                    eprint!("{}", r.stderr);
+                    std::process::exit(r.code);
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        "bot" => {
+            // small pass-through to the legacy Python bot service (kyt)
+            let sub = args.get(1).map(|s| s.as_str()).unwrap_or("status");
+            if sub == "status" {
+                let out = std::process::Command::new("systemctl").args(["is-active", "kyt"]).output();
+                println!("kyt.service: {}", out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default());
+            } else if sub == "run" {
+                match pybridge::run_module("kyt", &[]) {
+                    Ok(r) => {
+                        print!("{}", r.stdout);
+                        eprint!("{}", r.stderr);
+                        std::process::exit(r.code);
+                    }
+                    Err(e) => {
+                        eprintln!("{e}");
+                        std::process::exit(1);
+                    }
+                }
+            } else {
+                println!("pakai: vpnctl bot status|run");
+            }
+        }
         "status" => status_cmd(&args[1..]),
         "menu" => {
             let f = parse_flags(&args[1..]);

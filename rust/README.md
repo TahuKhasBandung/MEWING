@@ -15,6 +15,7 @@ yang aman: **baca-saja, tidak menyentuh service yang sedang jalan**.
 | 6 | `status`, `expire` (delexp), `fix-json` (config → JSON ketat, backup) | selesai |
 | 7 | menu interaktif `vpnctl menu` | selesai |
 | 8 (live) | xray dipasang + config live jadi JSON ketat + service jalan | selesai 2026-12-23 |
+| 9 | jembatan Python (`pybridge`, `vpnctl py`, `vpnctl bot status\|run`) untuk bagian yang tetap Python (bot kyt, modul pyarmor) | selesai |
 
 ## Build & jalan
 
@@ -141,3 +142,19 @@ Tambah xray juga membuat file kuota `/etc/<proto>/<user>` (byte) dan file limit 
 - `/var/log/xray/*` di-`chown www-data` (sebelumnya root, xray gagal dengan `permission denied`).
 - `xray` sekarang `enabled` + `active`, listen 10000–10008 (loopback); handshake `/vless` lewat 443 → **101 Switching Protocols**.
 - Uji akun: tambah `demo` (vless) → `xray run -test` OK → restart → hapus lagi → OK.
+
+
+## Jembatan Python (tahap 9)
+
+Dua cara menghubungkan Rust → Python:
+
+1. **Spawn `python3` (dipakai di sini, tanpa dependency build)** — `vpnctl py <module|file.py> [args...]`
+   menjalankan `python3 -m <module> args…` (atau `python3 file.py …`), stdout/stderr diteruskan, exit code
+   dipertahankan. Contoh: `vpnctl py platform`, `vpnctl py kyt`.
+   `vpnctl bot status` mengecek `kyt.service`; `vpnctl bot run` menjalankan `python3 -m kyt`.
+   Interpreter bisa diganti lewat env `VPNCTL_PYTHON` (default `python3`).
+2. **Embed via pyo3 (belum dipakai)** — butuh header `python3-dev` dan link ke interpreter yang sama;
+   tidak sepadan untuk bot yang memang jalan sebagai service sendiri (`/usr/bin/python3 -m kyt`).
+
+Bagian yang tetap Python: `bot/kyt.zip` (paket `kyt`, `modules/dist/*` dilindungi pyarmor + `_pytransform.so`).
+Bagian yang tetap binary vendor: `files/udp-mini`, `files/ws`, `/usr/bin/xray` (upstream).

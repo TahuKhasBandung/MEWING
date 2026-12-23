@@ -23,6 +23,7 @@ fn print_menu<W: Write>(w: &mut W) {
     let _ = writeln!(w, "10) expire       11) fix-json      12) port");
     let _ = writeln!(w, "13) backup       14) restore       15) clearlog");
     let _ = writeln!(w, "16) domain       17) autokill");
+    let _ = writeln!(w, "18) python (kyt)");
     let _ = writeln!(w, " q) keluar");
 }
 
@@ -275,6 +276,21 @@ pub fn run<R: BufRead, W: Write>(
                     .output();
                 let st = out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
                 let _ = writeln!(w, "autokill (vpnctl-limit.timer): {st}");
+            }
+            "18" => {
+                let _ = write!(w, "module python (mis. kyt): ");
+                let _ = w.flush();
+                let m = ask(r, "");
+                if !m.is_empty() {
+                    match crate::pybridge::run_target(&m, &[]) {
+                        Ok(res) => {
+                            let _ = write!(w, "{}", res.stdout);
+                        }
+                        Err(e) => {
+                            let _ = writeln!(w, "GAGAL: {e}");
+                        }
+                    }
+                }
             }
             _ => {
                 let _ = writeln!(w, "pilihan tidak dikenal");

@@ -15,7 +15,8 @@ yang aman: **baca-saja, tidak menyentuh service yang sedang jalan**.
 | 6 | `status`, `expire` (delexp), `fix-json` (config → JSON ketat, backup) | selesai |
 | 7 | menu interaktif `vpnctl menu` | selesai |
 | 8 (live) | xray dipasang + config live jadi JSON ketat + service jalan | selesai 2026-12-23 |
-| 9 | jembatan Python (`pybridge`, `vpnctl py`, `vpnctl bot status\|run`) untuk bagian yang tetap Python (bot kyt, modul pyarmor) | selesai |
+| 9 | jembatan Python (`pybridge`, `vpnctl py`, `vpnctl bot status\|run`) | selesai |
+| 10 | `vpnctl selftest` + instalasi binary ke `/usr/local/bin/vpnctl` | selesai |
 
 ## Build & jalan
 
@@ -158,3 +159,15 @@ Dua cara menghubungkan Rust → Python:
 
 Bagian yang tetap Python: `bot/kyt.zip` (paket `kyt`, `modules/dist/*` dilindungi pyarmor + `_pytransform.so`).
 Bagian yang tetap binary vendor: `files/udp-mini`, `files/ws`, `/usr/bin/xray` (upstream).
+
+
+## Selftest (tahap 10)
+
+`vpnctl selftest` menjalankan semua operasi pada salinan sementara di /tmp (live `/etc/xray`
+tidak disentuh) dan mencetak PASS/FAIL per langkah: port/free, add/list/renew/remove 4 proto,
+validitas JSON, ssh db, quota + apply, limit IP, expire, fix-json, backup, python bridge,
+dan status JSON live. Exit 1 jika ada yang gagal.
+
+Instalasi binary: `install -m755 target/release/vpnctl /usr/local/bin/vpnctl`
+(sudah dilakukan 2026-12-23; `vpnctl selftest` → 11 check, 0 gagal; md5 `/etc/xray/config.json`
+tetap `f0a13a42…` sebelum/sesudah).

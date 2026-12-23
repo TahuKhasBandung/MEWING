@@ -12,6 +12,7 @@ mod quota;
 mod ops;
 mod menu;
 mod pybridge;
+mod selftest;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -713,6 +714,21 @@ fn main() {
         "quota" => quota_cmd(&args[1..]),
         "expire" => expire_cmd(&args[1..]),
         "backup" | "restore" | "clearlog" | "domain" | "autokill" => util_cmd(&args[0], &args[1..]),
+        "selftest" => {
+            let mut fail = 0;
+            let checks = selftest::run();
+            let total = checks.len();
+            for c in checks {
+                println!("{} {:<45} {}", if c.ok { "PASS" } else { "FAIL" }, c.name, c.detail);
+                if !c.ok {
+                    fail += 1;
+                }
+            }
+            println!("\n{} check, {} gagal", total, fail);
+            if fail > 0 {
+                std::process::exit(1);
+            }
+        }
         "py" => {
             let Some(target) = args.get(1) else {
                 eprintln!("pakai: vpnctl py <module|file.py> [args...]");

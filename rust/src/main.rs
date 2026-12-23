@@ -15,6 +15,7 @@ mod pybridge;
 mod bw;
 mod card;
 mod install;
+mod extras;
 mod sysinfo;
 mod selftest;
 
@@ -763,6 +764,52 @@ fn main() {
         "quota" => quota_cmd(&args[1..]),
         "expire" => expire_cmd(&args[1..]),
         "backup" | "restore" | "clearlog" | "domain" | "autokill" => util_cmd(&args[0], &args[1..]),
+        "update" => {
+            let mut o = extras::UpdateOpts::default();
+            let a = &args[1..];
+            for (i, x) in a.iter().enumerate() {
+                match x.as_str() {
+                    "--repo" => o.repo = a.get(i + 1).cloned().unwrap_or_else(|| install::DEFAULT_REPO.into()),
+                    "--dir" => o.dir = a.get(i + 1).cloned().unwrap_or_else(|| "/opt/mewing-rs".into()),
+                    "--no-build" => o.no_build = true,
+                    "--dry-run" => o.dry_run = true,
+                    _ => {}
+                }
+            }
+            std::process::exit(extras::update(&o));
+        }
+        "warp" => {
+            let code = match args.get(1).map(|s| s.as_str()) {
+                None => extras::warp_menu(),
+                Some(c) => {
+                    let mapped = extras::WARP_MENU
+                        .iter()
+                        .find(|(k, _)| *k == c)
+                        .map(|(_, cmd)| *cmd)
+                        .unwrap_or(c);
+                    extras::warp_cmd(mapped)
+                }
+            };
+            std::process::exit(code);
+        }
+        "license" => {
+            let url = args
+                .iter()
+                .position(|a| a == "--url")
+                .and_then(|i| args.get(i + 1))
+                .cloned()
+                .unwrap_or_else(|| extras::ZTA_URL.to_string());
+            std::process::exit(extras::license(&url));
+        }
+        "uninstall" => {
+            let dry = args.iter().any(|a| a == "--dry-run");
+            for m in extras::uninstall_noobzvpns(dry) {
+                println!("{m}");
+            }
+            if dry {
+                println!("(dry-run: tidak ada yang dihapus)");
+            }
+        }
         "install" => {
             let mut o = install::Opts::default();
             let a = &args[1..];

@@ -295,3 +295,13 @@ Tes: `normalise_config`, unit/profile text, write_file+backup (46 tests lulus). 
 - final: restart xray/nginx/haproxy, enable ws/fail2ban/dropbear/cron/rc-local
 
 Flag `--early` berhenti setelah bagian tahap awal. Dry-run live: 15 tahap tampil OK/SKIP; tests 47 lulus.
+
+
+## Sisa script bash → Rust (tahap 20)
+
+- `vpnctl update [--dry-run] [--no-build] [--repo URL] [--dir D]` — port `update.sh`:
+  tarik `rust/` terbaru dari repo (Cargo.toml, Cargo.lock, README, 14 file src) → `cargo build --release` → install ke `/usr/local/bin/vpnctl`.
+- `vpnctl warp` — Warp Manager 16 item (menu sama dengan `warp.sh`), atau langsung `vpnctl warp install|uninstall|restart|proxy|unproxy|wg|wg4|wg6|wgd|wgx|rwg|stopwg|status|version|help`; unduh `git.io/warp.sh` lalu jalankan perintahnya.
+- `vpnctl license [--url URL]` — cek `zta/permision` untuk IP publik VPS: baris `<ip> <x> <YYYY-MM-DD>`; hari ini < tanggal → ALLOWED (exit 0), selain itu DENIED (exit 1).
+- `vpnctl uninstall [--dry-run]` — port `files/uninstall.sh` (NoobzVpn-Server: stop/disable service, hapus unit, `/usr/bin/noobzvpns`, `/etc/noobzvpns`).
+- `src/extras.rs`; tests 50 lulus.

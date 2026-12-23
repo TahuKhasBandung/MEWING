@@ -45,6 +45,18 @@ fn sh(prog: &str, args: &[&str]) -> bool {
     Command::new(prog).args(args).status().map(|s| s.success()).unwrap_or(false)
 }
 
+/// Run a command in `cwd` with ~/.cargo/bin on PATH (for cargo builds).
+pub fn sh_pub(prog: &str, args: &[&str], cwd: &Path) -> bool {
+    let path = format!("/root/.cargo/bin:{}", std::env::var("PATH").unwrap_or_default());
+    Command::new(prog)
+        .args(args)
+        .current_dir(cwd)
+        .env("PATH", path)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
 fn sh_out(prog: &str, args: &[&str]) -> String {
     Command::new(prog)
         .args(args)
@@ -53,7 +65,7 @@ fn sh_out(prog: &str, args: &[&str]) -> String {
         .unwrap_or_default()
 }
 
-fn fetch(url: &str, dest: &Path) -> bool {
+pub fn fetch(url: &str, dest: &Path) -> bool {
     if let Some(p) = dest.parent() {
         let _ = fs::create_dir_all(p);
     }

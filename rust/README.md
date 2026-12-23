@@ -17,6 +17,7 @@ yang aman: **baca-saja, tidak menyentuh service yang sedang jalan**.
 | 8 (live) | xray dipasang + config live jadi JSON ketat + service jalan | selesai 2026-12-23 |
 | 9 | jembatan Python (`pybridge`, `vpnctl py`, `vpnctl bot status\|run`) | selesai |
 | 10 | `vpnctl selftest` + instalasi binary ke `/usr/local/bin/vpnctl` | selesai |
+| 11 | menu dashboard gaya WIBU (info sistem, status service, jumlah akun, panel bandwidth, 20 item + submenu) | selesai |
 
 ## Build & jalan
 
@@ -171,3 +172,18 @@ dan status JSON live. Exit 1 jika ada yang gagal.
 Instalasi binary: `install -m755 target/release/vpnctl /usr/local/bin/vpnctl`
 (sudah dilakukan 2026-12-23; `vpnctl selftest` → 11 check, 0 gagal; md5 `/etc/xray/config.json`
 tetap `f0a13a42…` sebelum/sesudah).
+
+
+## Menu dashboard (tahap 11)
+
+`vpnctl menu` (alias `menu`) sekarang bergaya dashboard:
+- header `RANNNXTUNELING VPN PROJECT`, kotak info (OS, ISP, Kota, RAM, CPU, Uptime, IP VPS, Waktu WIB, Domain, Nameserver)
+  — ISP/Kota/IP di-cache 1 hari di `/var/lib/vpnctl/geo.txt`, CPU dari /proc/stat (200 ms), RAM /proc/meminfo, uptime /proc/uptime
+- baris status layanan yang benar-benar ada di script: `SSH`, `DROPBEAR`, `NGINX`, `XRAY`, `HAPROXY` (ON/OFF dari systemd)
+- jumlah akun `SSH / VMESS / VLESS / TROJAN / SHADOWSOCKS` dari DB
+- 20 item dua kolom + submenu: SSH/Vmess/Vless/Trojan/Shadowsocks (daftar/tambah/hapus/renew),
+  SSHWS, Dropbear, Domain, Quota, Selftest, Bot Telegram, Limit IP, Backup & Restore, Bandwidth, Running,
+  Fix JSON, Port, Expire, Autokill, Others Settings (clearlog, python bridge, reboot)
+- panel bandwidth `Today / Yesterday / Month / Total` dari `xray api statsquery` (state di `/var/lib/vpnctl/bw.json`,
+  tahan restart xray — counter reset terdeteksi)
+- `src/sysinfo.rs`, `src/bw.rs` baru; `cargo test` 37 lulus

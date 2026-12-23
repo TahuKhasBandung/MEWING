@@ -12,6 +12,8 @@ mod quota;
 mod ops;
 mod menu;
 mod pybridge;
+mod bw;
+mod sysinfo;
 mod selftest;
 
 use std::collections::{BTreeMap, BTreeSet};

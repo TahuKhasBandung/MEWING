@@ -1,172 +1,303 @@
-# RIRI STORE SCRIPT - MEWING VPN INSTALLER
+# MEWING VPN — Rust Edition (`vpnctl`)
 
-Selamat datang di repositori instalasi VPN MEWING. Script ini dirancang untuk kemudahan dan otomatisasi instalasi berbagai protokol VPN populer seperti Xray (Vmess, Vless, Trojan), SSH, OpenVPN, dan Dropbear pada VPS Ubuntu / Debian.
+Installer & panel VPN untuk VPS Ubuntu: **SSH, Dropbear, Xray (Vmess, Vless, Trojan, Shadowsocks — WS & gRPC), Nginx, HAProxy, OpenVPN, ws (ePro)**.
+Semua menu, manajemen akun, limit, kuota, backup, dan installer sudah ditulis ulang ke **Rust**.
 
-## 📡 Arsitektur Koneksi (Connection Flow)
+- Kode crate: [`rust/`](rust/) — detail modul & catatan tiap tahap: [`rust/README.md`](rust/README.md)
+- Xray yang diuji: **v26.12.22** (latest)
+- `cargo test` → **50 lulus** · `vpnctl selftest` → **11 check**
 
-Berikut adalah diagram alur koneksi dari klien VPN ke backend services di VPS:
+---
+
+## Daftar Isi
+
+1. [Arsitektur & Port](#arsitektur--port)
+2. [Prasyarat & DNS](#prasyarat--dns)
+3. [Instalasi Awal (VPS baru)](#instalasi-awal-vps-baru)
+4. [Setelah Instalasi: Login & Menu](#setelah-instalasi-login--menu)
+5. [Dokumentasi Perintah](#dokumentasi-perintah)
+6. [Service, Timer & File Penting](#service-timer--file-penting)
+7. [Kartu Akun & Simpan Link](#kartu-akun--simpan-link)
+8. [Troubleshooting](#troubleshooting)
+9. [Pengembangan & Test](#pengembangan--test)
+10. [Kompatibilitas Xray v26 & Keamanan](#kompatibilitas-xray-v26--keamanan)
+
+---
+
+## Arsitektur & Port
 
 ```
-┌──────────────────────────────────────────────────────────────────────┐
-│                        KLIEN VPN / USER                             │
-└───────────┬──────────────┬───────────────┬───────────────────────────┘
-            │              │               │
-     Port 222-442    Port 443 (TLS)   Port 80/8080/8880/55
-     Port 444-999                     (Non-SSL Direct)
-     Port 8443                              │
-            │              │                │
-            ▼              ▼                ▼
-┌───────────────────────────────────────────────────────────────────────┐
-│                         HAPROXY (Frontend)                           │
-│                                                                      │
-│  ┌─────────────────┐  ┌──────────────┐  ┌─────────────────────────┐  │
-│  │ ft: multiport   │  │ ft: ft_ssl   │  │ ft: ft_http_direct      │  │
-│  │ (TCP inspect)   │  │ (TCP, :443)  │  │ (TCP, :80/8080/8880/55) │  │
-│  │                 │  │              │  │                         │  │
-│  │ HTTP? ──► http  │  │  TLS? ──►   │  │ HTTP? ──► nginx_http    │  │
-│  │ TLS?  ──► https │  │   https     │  │ else  ──► OpenVPN       │  │
-│  └────┬────────┬───┘  └──────┬──────┘  └───────┬──────────┬──────┘  │
-│       │        │             │                  │          │         │
-│       ▼        ▼             ▼                  ▼          ▼        │
-│  ┌─────────┐ ┌──────────────────────────┐  ┌────────┐ ┌─────────┐  │
-│  │ recir   │ │    ft: ft_https_terminated│  │nginx   │ │OpenVPN  │  │
-│  │ _http   │ │    (mode http, SSL off)   │  │ _http  │ │ :1194   │  │
-│  └────┬────┘ │                           │  └───┬────┘ └─────────┘  │
-│       │      │  WebSocket? ──► nginx_ws  │      │                   │
-│       ▼      │  gRPC?      ──► nginx_grpc│      │                   │
-│  ┌─────────┐ │  Path /?    ──► nginx_ws  │      │                   │
-│  │ ft_http │ └──────┬────────────┬───────┘      │                   │
-│  │_terminat│        │            │               │                   │
-│  │ (HTTP)  │        ▼            ▼               │                   │
-│  │ WS? ──► │   ┌─────────┐ ┌──────────┐         │                   │
-│  │nginx_ws │   │nginx_ws │ │nginx_grpc│         │                   │
-│  └────┬────┘   └────┬────┘ └─────┬────┘         │                   │
-│       │              │           │               │                   │
-└───────┼──────────────┼───────────┼───────────────┼───────────────────┘
-        │              │           │               │
-        ▼              ▼           ▼               ▼
-┌───────────────────────────────────────────────────────────────────────┐
-│                         NGINX (Reverse Proxy)                        │
-│                                                                      │
-│  ┌──────────────────────────────┐  ┌──────────────────────────────┐  │
-│  │  Server :1010 (WS Handler)  │  │ Server :1013 (gRPC Handler)  │  │
-│  │                              │  │                              │  │
-│  │  /vless      ──► Xray:10001 │  │ /vless-grpc  ──► Xray:10005 │  │
-│  │  /vmess      ──► Xray:10002 │  │ /vmess-grpc  ──► Xray:10006 │  │
-│  │  /trojan-ws  ──► Xray:10003 │  │ /trojan-grpc ──► Xray:10007 │  │
-│  │  /ss-ws      ──► Xray:10004 │  │ /ss-grpc     ──► Xray:10008 │  │
-│  │  /  (default)──► WS:10015   │  │                              │  │
-│  │              (SSH WebSocket) │  │                              │  │
-│  └──────────────────────────────┘  └──────────────────────────────┘  │
-│                                                                      │
-│  ┌──────────────────────────────┐                                    │
-│  │  Server :81 (HTTPS Static)  │                                    │
-│  │  SSL cert: xray.crt/key     │                                    │
-│  │  root: /var/www/html        │                                    │
-│  └──────────────────────────────┘                                    │
-└──────────────────┬───────────────────────────────────────────────────┘
-                   │
-                   ▼
-┌───────────────────────────────────────────────────────────────────────┐
-│                      BACKEND SERVICES                                │
-│                                                                      │
-│  ┌────────────────────────────────────────────────────────────────┐  │
-│  │                    XRAY CORE (localhost)                        │  │
-│  │  :10001 VLESS WS    │ :10005 VLESS gRPC                       │  │
-│  │  :10002 VMESS WS    │ :10006 VMESS gRPC                       │  │
-│  │  :10003 TROJAN WS   │ :10007 TROJAN gRPC                      │  │
-│  │  :10004 SS WS       │ :10008 SS gRPC                          │  │
-│  └────────────────────────────────────────────────────────────────┘  │
-│                                                                      │
-│  ┌───────────────┐  ┌───────────────┐  ┌──────────────────────────┐ │
-│  │  OpenSSH      │  │  Dropbear     │  │  ePro WS Proxy (ws)     │ │
-│  │  :22 :2222    │  │  :143 :109    │  │  tun.conf:              │ │
-│  │  :2223        │  │               │  │  SSH→109 (:10015)       │ │
-│  └───────────────┘  └───────────────┘  │  OVPN→1194 (:10012)    │ │
-│                                         └──────────────────────────┘ │
-│  ┌───────────────┐  ┌───────────────┐                                │
-│  │  OpenVPN      │  │  UDP Mini     │                                │
-│  │  TCP :1194    │  │  :1-65535     │                                │
-│  └───────────────┘  └───────────────┘                                │
-└───────────────────────────────────────────────────────────────────────┘
+KLIEN ──► HAProxy (443/8443 TLS · 80/8080/8880 HTTP · 222-1000 multiport)
+            └──► Nginx :1010 (WS: /vless /vmess /trojan-ws /ss-ws)
+                 Nginx :1013 (gRPC: /vless-grpc /vmess-grpc /trojan-grpc /ss-grpc)
+                 Nginx :81   (static TLS — kartu akun /var/www/html)
+            └──► Xray core 127.0.0.1:10000 (api) + 10001-10008 (WS/gRPC)
+            └──► OpenSSH 22/2222/2223 · Dropbear 109/143 · OpenVPN 1194 · ws 10015/10012
 ```
 
-### Port Map (Ringkasan)
+| Port publik | Protokol / Fungsi |
+|---|---|
+| `22, 2222, 2223` | OpenSSH |
+| `109, 143` | Dropbear |
+| `80, 8080, 8880` (+`55`) | WS non-TLS (HTTP) |
+| `443, 8443` | TLS / WS / gRPC |
+| `81` | HTTPS statis (root `/var/www/html`, kartu akun) |
+| `10000–10008` | Xray internal (loopback) |
 
-| Port Publik | Protokol | Deskripsi |
-|---|---|---|
-| `22` | TCP | OpenSSH Direct |
-| `55, 80, 8080, 8880` | TCP | HAProxy → HTTP/WS Handler |
-| `109, 143` | TCP | Dropbear SSH (via HAProxy) |
-| `222-442, 444-999` | TCP | HAProxy Multi-port (auto-detect TLS/HTTP) |
-| `443` | TLS | HAProxy → SSL Termination → Xray WS/gRPC |
-| `2222, 2223` | TCP | OpenSSH Alternate Ports |
-| `8443` | TCP | HAProxy Multi-port (TLS) |
-
-### Xray Inbound Map
-
-| Port Internal | Protokol | Path / Service |
+| Inbound internal | Protokol | Path / Service |
 |---|---|---|
 | `10001` | VLESS WS | `/vless` |
 | `10002` | VMESS WS | `/vmess` |
-| `10003` | TROJAN WS | `/trojan-ws` |
+| `10003` | Trojan WS | `/trojan-ws` |
 | `10004` | Shadowsocks WS | `/ss-ws` |
 | `10005` | VLESS gRPC | `vless-grpc` |
 | `10006` | VMESS gRPC | `vmess-grpc` |
-| `10007` | TROJAN gRPC | `trojan-grpc` |
+| `10007` | Trojan gRPC | `trojan-grpc` |
 | `10008` | Shadowsocks gRPC | `ss-grpc` |
 
----
+## Prasyarat & DNS
 
-## 🔥 Pembaruan Keamanan & Penguatan Sistem (Security Hardening)
-Script ini baru saja melalui proses audit dan penambalan (patching) besar-besaran untuk menjamin keamanan VPS serta kenyamanan Anda dalam mengelola klien. Berikut adalah daftar hal-hal yang telah diubah dan diperkuat:
+- VPS **Ubuntu 22.04 / 24.04** (x86_64), akses `root`, RAM ≥ 1 GB.
+- Domain (mis. `vpn.example.com`) dengan **A record → IP VPS**, mode **DNS-only** (jangan diproxy Cloudflare) agar ACME/port 80 jalan.
+- Port penting bebas: `22, 80, 81, 109, 143, 443, 2222, 2223, 8080, 8443, 8880`.
 
-### 1. Penambalan Kebocoran Data (Data Leak Patched)
-- **Kredensial SMTP Email**: Telah dihapus dari hardcode di dalam file `main.sh`. Email dan sandi Gmail yang digunakan untuk backup log sebelumnya terbuka secara publik. (Sekarang diubah menjadi placeholder yang aman).
-- **Token API Telegram**: Kunci bot Telegram Anda sekarang juga sudah di-redaksi dengan rapi.
+## Instalasi Awal (VPS baru)
 
-### 2. Perbaikan Bug Instalasi (Bug Fixes)
-- **Instalasi Dropbear & DDOS Deflate**: Memperbaiki bug kritis di mana skrip utama bisa mengalami force-close / exit otomatis apabila mendeteksi folder instalasi versi sebelumnya.
-- **Bug Syntax Typo**: Memperbaiki deklarasi `$EROR` yang sebelumnya menyebabkan output _blank_ di layar instalasi. 
-- **Bug wget URL**: Memperbaiki _broken link_ pada perintah `wget` (modul udp-custom) yang berpotensi mematikan fungsi instalasi VPN berbasis UDP.
-- **Systemctl Error Handling**: Menambahkan _error handling_ pada servis Nginx/Apache ketika meminta SSL certifikasi via Acme.sh sehingga proses _stop daemon_ lebih aman dan _clean_.
-
-### 3. Perbaikan Kompatibilitas Ubuntu 22.04 / 24.04
-- **HAProxy Config**: Konfigurasi HAProxy ditulis ulang total untuk memperbaiki bug routing fatal (HTTP ACL di TCP mode yang menyebabkan semua koneksi WS/gRPC gagal).
-- **`bind-process` dihapus**: Directive yang sudah tidak didukung di HAProxy 2.4+.
-- **`[Unit]` header xray.service**: Ditambahkan header `[Unit]` yang hilang pada definisi systemd service Xray.
-- **SSL Fallback**: Ditambahkan fallback self-signed certificate jika ACME gagal, agar HAProxy tetap bisa start.
-- **PAM Password Fix**: Menghapus overwrite `/etc/pam.d/common-password` yang menyebabkan password root VPS berubah setelah instalasi.
-- **Package names**: Diperbarui ke `python3`, `python-is-python3`, `libcurl4-openssl-dev`, `netcat-openbsd` untuk Ubuntu 22.04+.
-
-## 🚀 Fitur Tambahan Baru
-Sesuai dengan _request_, repositori ini juga sekarang dilengkapi dengan fitur-fitur baru berikut:
-
-### 1. Custom UUID untuk Vmess, Vless, dan Trojan
-Pada menu pembuatan akun Vmess, Vless, dan Trojan (`m-vmess`, `m-vless`, `m-trojan`), Anda tidak lagi dipaksa menggunakan UUID otomatis dari sistem kernel. Kini Anda bisa **menyalin-tempel (copy-paste) UUID kustom** milik Anda sendiri saat prompt pembuatan UUID muncul. Apabila Anda malas mengisi, cukup kosongkan dan tekan Enter, maka sistem akan membuatkannya (auto-generate) untuk Anda!
-
-### 2. Pengubah Versi Dropbear Terintegrasi (Custom Version Changer)
-Telah disediakan _tools_ compile Dropbear otomatis dari source resmi! 
-- Akses melalui opsi **[15] GANTI DROPBEAR** pada **Utility Menu** (`menu-x`).
-- Versi yang dapat Anda pasang / ubah secara bebas dan otomatis:
-  - `Dropbear v2018.76`
-  - `Dropbear v2019.78`
-  - `Dropbear v2020.81`
-  - `Dropbear v2022.83`
-  - `Dropbear v2024.85`
-- Fitur ini sangat berguna apabila klien Anda memiliki kebutuhan akan versi keamanan / tipe *cipher* lawas atau terbaru.
-
-## 🛠️ Instalasi
+Jalankan sebagai `root`:
 
 ```bash
-wget -q -O main.sh https://raw.githubusercontent.com/TahuKhasBandung/MEWING/main/main.sh && chmod +x main.sh && ./main.sh
+# 1. Paket dasar untuk build
+apt-get update && apt-get install -y curl git ca-certificates build-essential unzip
+
+# 2. Rust toolchain
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+source "$HOME/.cargo/env"
+
+# 3. Ambil kode & build
+git clone https://github.com/TahuKhasBandung/MEWING.git
+cd MEWING/rust
+cargo build --release
+
+# 4. Pasang binary
+install -m755 target/release/vpnctl /usr/local/bin/vpnctl
+vpnctl selftest        # 11 cek sandbox, live belum disentuh
+
+# 5. Jalankan installer (pilih salah satu)
+vpnctl install --domain vpn.example.com            # sertifikat self-signed
+vpnctl install --domain vpn.example.com --acme     # coba Let's Encrypt via acme.sh, fallback self-signed
 ```
 
-### Persyaratan Sistem
-- **OS**: Ubuntu 22.04 / 24.04 (LTS)
-- **Arsitektur**: x86_64 (amd64)
-- **RAM**: Minimal 1 GB
-- **Akses**: Root
+Yang dikerjakan `vpnctl install` (urut):
 
----
-**RIRI STORE AUTO SCRIPT - 2024**
+1. `apt-get install` paket: `haproxy nginx curl wget unzip jq openssl socat cron net-tools dropbear iptables`
+2. Buat 20 direktori + DB: `/etc/{vmess,vless,trojan,shadowsocks}/.<p>.db`, `/etc/ssh/.ssh.db`, `/etc/bot/.bot.db`, `/etc/xray/ipvps`, `/run/xray`, …
+3. Unduh **Xray core** (`Xray-linux-64.zip` → `/usr/local/bin/xray`) + **geoip/geosite Loyalsoldier** → `/usr/local/share/xray/`
+4. `/etc/xray/config.json` dari `config/config.json` repo: buang komentar `#`, normalise (`api`+`stats`, outbounds `direct`/`blocked`, routing `api→api`, ganti `xxx` → domain), tulis `/etc/xray/domain`
+5. `config/haproxy.cfg`, `config/nginx.conf`, `config/xray.conf` (ganti `xxx` → domain)
+6. Sertifikat: self-signed openssl (default) / `--acme` → `/etc/xray/xray.crt|key` + `/etc/haproxy/hap.pem`
+7. `/etc/systemd/system/xray.service` (`StartLimitIntervalSec=0`), `systemctl enable --now xray nginx haproxy`
+8. Wrapper `/usr/local/sbin/menu`, symlink `/usr/bin/menu`, blok auto-menu di `/root/.profile`
+9. Enable timer `vpnctl-*` bila ada
+10. Tahap lanjutan (tanpa `--early`): timezone `Asia/Jakarta`, `rc-local`, IPv6 off, `files/sshd`, `config/dropbear.conf`, `udp-mini-1..3`, SlowDNS, `udp-custom.sh`, `vnstat`, OpenVPN, backup (`rclone.conf`, `/etc/msmtprc`, `ipserver`), swap 1 GB, `fail2ban` + banner `/etc/kyt.txt`, `ws` (ePro) + 11 aturan iptables BitTorrent, restart akhir.
+
+### Opsi `vpnctl install`
+
+| Flag | Arti |
+|---|---|
+| `--domain D` | domain utama (untuk config & kartu) |
+| `--early` | berhenti setelah tahap awal (cert + service) |
+| `--acme` | coba Let's Encrypt (`acme.sh` standalone), fallback self-signed |
+| `--no-apt` | lewati `apt-get install` |
+| `--force` | tulis ulang file yang ada (backup `.bak-<epoch>`) |
+| `--dry-run` | tampilkan rencana saja, tidak menulis |
+| `--repo URL` | ganti base URL raw GitHub template |
+
+Uji cepat setelah selesai:
+
+```bash
+systemctl status xray                # harus active
+vpnctl status
+vpnctl selftest
+curl -s --http1.1 -D - -o /dev/null https://vpn.example.com/vmess \
+  -H 'Upgrade: websocket' -H 'Connection: Upgrade' \
+  -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' -H 'Sec-WebSocket-Version: 13' | head -1
+# harus: HTTP/1.1 101 Switching Protocols
+```
+
+> **Pasang cert publik setelah instalasi (self-signed → Let's Encrypt):**
+> tambahkan di blok nginx 1010: `location ^~ /.well-known/acme-challenge/ { root /var/www/html; }`,
+> lalu `acme.sh --issue -d DOMAIN -w /var/www/html` dan
+> `acme.sh --install-cert -d DOMAIN --key-file /etc/xray/xray.key --fullchain-file /etc/xray/xray.crt --reloadcmd "cat /etc/xray/xray.crt /etc/xray/xray.key > /etc/haproxy/hap.pem && systemctl restart haproxy nginx"`.
+> **Wajib `restart`** haproxy & nginx — `reload` belum membaca cert baru.
+
+## Setelah Instalasi: Login & Menu
+
+Login SSH sebagai `root` → menu langsung terbuka (blok `/root/.profile`, sekali per sesi).
+`q` keluar ke shell; ketik `menu` untuk membuka lagi.
+
+Menu utama (20 item): `SSH, Vmess, Vless, Trojan, Shadowsocks, SSHWS, Dropbear, Domain, Quota, Selftest, Bot Telegram, Limit IP, Backup & Restore, Bandwidth, Running, Fix JSON, Port, Expire, Autokill, Others Settings`.
+
+Di tiap layanan (`01`–`05`) ada **MANAGER**:
+
+```
+────────────────────────────────────────────────────────────
+VMESS MANAGER
+────────────────────────────────────────────────────────────
+[01] Create
+[02] Trial
+[03] Renew
+[04] Delete
+[05] Check Login
+[06] List Member
+[07] List User Locked
+[08] Lock
+[09] Unlock
+[10] Detail Account
+[11] Change Limit IP
+[12] Change Limit Quota
+────────────────────────────────────────────────────────────
+Input x or [ Ctrl+C ] » To-Exit
+────────────────────────────────────────────────────────────
+Select menu :
+```
+
+- `x` → kembali ke dashboard. Setelah tiap aksi → `Press any key to back on menu`.
+- **Trial**: `CREATE TRIAL VMESS ACCOUNT` → `Input Minutes : N` → akun `Trial-XXXX` (1 GB / 1 IP) dihapus otomatis via transient timer systemd.
+- Lock (xray) = klien dilepas dari config sementara DB tetap; Unlock = dipasang lagi. SSH lock = `passwd -l/-u`.
+
+## Dokumentasi Perintah
+
+### Akun Xray & SSH
+
+| Perintah | Keterangan |
+|---|---|
+| `vpnctl accounts list` | daftar akun vless/vmess/trojan/shadowsocks |
+| `vpnctl accounts add --proto P --user U --days N [--uuid X] [--quota GB] [--iplimit N] [--dry-run]` | tambah akun (restart xray otomatis, cetak kartu, simpan txt :81) |
+| `vpnctl accounts remove --proto P --user U [--dry-run]` | hapus akun |
+| `vpnctl accounts renew --proto P --user U --days N [--dry-run]` | perpanjang |
+| `vpnctl accounts card --proto P --user U` | cetak ulang kartu + tulis file :81 |
+| `vpnctl ssh list` / `ssh add --user U [--password P] --days N [--quota GB] [--iplimit N] [--system]` | akun SSH |
+| `vpnctl ssh remove --user U [--system]` / `ssh renew --user U --days N` | hapus / perpanjang |
+| `vpnctl ssh sessions` | sesi SSH aktif |
+
+Opsi umum: `--config F` (default `/etc/xray/config.json`), `--db-dir D` (default `/etc`), `--no-restart`, `--dry-run`.
+
+### Limit, kuota, expire
+
+| Perintah | Keterangan |
+|---|---|
+| `vpnctl limit check [--apply]` | IP di access.log vs `/etc/kyt/limit/<proto>/ip/<user>`; `--apply` hapus yang over |
+| `vpnctl quota check [--apply]` | stats Xray (`127.0.0.1:10000`) vs file kuota `/etc/<proto>/<user>`; `--apply` hapus yang over |
+| `vpnctl expire [--apply] [--system]` | daftar/hapus akun kedaluwarsa |
+
+Timer: `vpnctl-limit.timer` (2 menit) · `vpnctl-quota.timer` (5 menit) · `vpnctl-expire.timer` (harian 03:00).
+
+### Utilitas
+
+| Perintah | Keterangan |
+|---|---|
+| `vpnctl menu` | dashboard interaktif |
+| `vpnctl status` | ringkasan akun + status config |
+| `vpnctl ports` / `free <from> <count>` | port terpakai (`/proc/net/*`) / saran port bebas |
+| `vpnctl xray check [file]` | inspeksi config xray |
+| `vpnctl fix-json [--apply]` | buang komentar `#` → JSON ketat (backup) |
+| `vpnctl backup [--to F]` / `restore F` | arsip `/etc/{xray,vmess,vless,trojan,shadowsocks,ssh,kyt,limit,bot}` |
+| `vpnctl clearlog [--apply]` | kosongkan log xray/nginx |
+| `vpnctl domain [D] [--apply]` | lihat / ganti domain |
+| `vpnctl autokill on\|off\|status` | toggle `vpnctl-limit.timer` |
+| `vpnctl selftest` | 11 cek sandbox `/tmp` |
+| `vpnctl py <module\|file.py> [args]` | jembatan Python (`VPNCTL_PYTHON` override) |
+| `vpnctl bot status\|run` | cek/jalankan bot `kyt` (`python3 -m kyt`) |
+
+### Instalasi & lainnya
+
+| Perintah | Keterangan |
+|---|---|
+| `vpnctl install [...]` | installer pengganti `main.sh` |
+| `vpnctl update [--dry-run] [--no-build]` | tarik `rust/` terbaru dari GitHub → build → install |
+| `vpnctl warp [cmd]` | Warp Manager 16 item / subperintah `warp.sh` |
+| `vpnctl license [--url URL]` | cek IP ini di `zta/permision` (ALLOWED exit 0 / DENIED exit 1) |
+| `vpnctl uninstall [--dry-run]` | lepas NoobzVpn-Server |
+
+## Service, Timer & File Penting
+
+| Path | Isi |
+|---|---|
+| `/etc/xray/config.json` | config Xray (JSON ketat; 10000 api + 10001–10008 WS/gRPC, loopback) |
+| `/etc/xray/domain` | domain aktif |
+| `/etc/xray/xray.crt` · `xray.key` | cert TLS (nginx :81) |
+| `/etc/haproxy/hap.pem` | cert+key HAProxy |
+| `/etc/haproxy/haproxy.cfg`, `/etc/nginx/conf.d/xray.conf` | routing TLS/HTTP/WS |
+| `/etc/{vmess,vless,trojan,shadowsocks}/.<p>.db` | DB akun (`### user exp uuid quota iplimit`) |
+| `/etc/ssh/.ssh.db` | DB SSH (`#ssh# user pass quota iplimit "DD Mon, YYYY"`) |
+| `/etc/kyt/limit/<proto>/ip/<user>` | batas IP |
+| `/etc/<proto>/<user>` · `/etc/ssh/<user>` | kuota (byte) |
+| `/var/www/html/<proto>-<user>.txt` | kartu akun (`https://domain:81/...`) |
+| `/var/lib/vpnctl/bw.json`, `geo.txt` | state bandwidth, cache geo/ISP |
+| `/var/log/xray/{access,error}.log` | log Xray |
+
+## Kartu Akun & Simpan Link
+
+Setiap create akun (CLI/menu) otomatis mencetak kartu dan menulis file `:81`:
+
+```
+◇━━━━━━━━━━━━━━━━━◇
+      ⟨Vmess Account⟩
+◇━━━━━━━━━━━━━━━━━◇
+» Server: 🇮🇩 Indonesia
+» Tipe Paket: 📱 Reguler
+» Limit Login : 4 IP
+» Remarks : user
+» Host Server : vpn.example.com
+» Port TLS    : 443,8443
+» Port NTLS   : 80,8080,8880
+» UUID    : xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
+» NetWork     : (WS) or (gRPC)
+» Path        : /vmess
+» ServiceName : vmess-grpc
+◇━━━━━━━━━━━━━━━━━◇
+» URL TLS    :  vmess://...   (443, tls, ws)
+» URL HTTP   :  vmess://...   (80, none, ws)
+» URL gRPC   :  vmess://...   (443, tls, grpc)
+◇━━━━━━━━━━━━━━━━━◇
+⟨Link Save Account⟩
+https://vpn.example.com:81/vmess-user.txt
+◇━━━━━━━━━━━━━━━━━◇
+» Expired Until: 2026-12-31
+◇━━━━━━━━━━━━━━━━━◇
+```
+
+## Troubleshooting
+
+| Gejala | Penyebab & solusi |
+|---|---|
+| Semua klien **Timeout** | Domain NXDOMAIN / bukan IP VPS. Cek `dig +short DOMAIN`, samakan `/etc/xray/domain`. |
+| `invalid user > user do not exist` | Akun tertulis di config tapi xray belum reload → `systemctl restart xray` (vpnctl sekarang otomatis). |
+| Restart beruntun gagal `start-limit-hit` | Sudah diatasi: `StartLimitIntervalSec=0` di `xray.service`. |
+| Connect tapi data mati, log `non existing outTag: direct` | Routing mengacu tag yang tidak ada → outbounds `direct`/`blocked` + routing minimal (installer menormalkan). |
+| `xray api statsquery` gagal dial | Config butuh `api` + `stats` + rule `inboundTag ["api"] → outboundTag "api"`. |
+| Cert ditolak / perlu allow-insecure | Masih self-signed; pasang cert LE lalu **restart** haproxy & nginx. |
+| Speedtest ~30 Mbps | Batas egress paket VPS (upload ±3–4 MB/s; ingress ±130 MB/s). BBR+fq aktif (`/etc/sysctl.d/99-bbr.conf`). |
+| `menu` tidak ketemu | Pastikan `/usr/local/sbin/menu` ada & `/usr/bin/menu` symlink; cek `$PATH`. |
+| Port bentrok | `vpnctl free <from> <count>`; HAProxy bind `222–1000`. |
+
+## Pengembangan & Test
+
+```bash
+cd rust
+export PATH="$HOME/.cargo/bin:$PATH"
+cargo test           # 50 tes
+cargo build --release
+install -m755 target/release/vpnctl /usr/local/bin/vpnctl
+vpnctl selftest
+```
+
+Peta modul: `main.rs` (CLI), `menu.rs` (dashboard & MANAGER), `accounts.rs`/`ssh.rs` (DB & config), `card.rs` (kartu/link), `bw.rs`+`sysinfo.rs` (panel), `limit.rs`/`quota.rs`, `ops.rs` (expire/fix/backup), `install.rs` (installer), `extras.rs` (update/warp/license/uninstall), `pybridge.rs`, `selftest.rs`. Detail per tahap ada di [`rust/README.md`](rust/README.md).
+
+## Kompatibilitas Xray v26 & Keamanan
+
+- Diuji dengan **Xray v26.12.22** (latest). `xray run -test` → `Configuration OK`.
+- Xray v26 memberi warning **deprecated** untuk: WebSocket transport, gRPC, VMess, Trojan, Shadowsocks, outbound `blackhole`. Semua masih berfungsi; bila rilis mendatang menghapusnya, migrasi ke XHTTP + VLESS Encryption.
+- Link klien (vmess/vless/trojan/ss) kompatibel dengan v2rayNG, NekoBox, Hiddify, sing-box, dll.
+- Kredensial lama di repo (`files/cf.sh`, `files/key.pem`) bersifat publik dan tidak dipakai runtime Rust — rotasi bila perlu.
+- Setelah instalasi: ganti password `root`, pertimbangkan `PasswordAuthentication no` + SSH key.

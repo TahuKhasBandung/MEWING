@@ -162,7 +162,7 @@ pub struct UpdateOpts {
 impl Default for UpdateOpts {
     fn default() -> Self {
         UpdateOpts {
-            repo: crate::install::DEFAULT_REPO.into(),
+            repo: "https://raw.githubusercontent.com/TahuKhasBandung/MEWING-RUST/main/".into(),
             dir: "/opt/mewing-rs".into(),
             no_build: false,
             dry_run: false,
@@ -190,7 +190,7 @@ pub fn update(o: &UpdateOpts) -> i32 {
             println!("[SKIP] {rel} (sudah ada)");
             continue;
         }
-        if fetch(&url, &dest) {
+        if fetch(&url, &dest) || fetch(&format!("{}rust/{rel}", o.repo), &dest) {
             println!("[ OK ] {rel}");
         } else {
             println!("[FAIL] {rel}");
@@ -205,7 +205,7 @@ pub fn update(o: &UpdateOpts) -> i32 {
             println!("[ OK ] ambil {rel}");
             continue;
         }
-        if fetch(&url, &dest) {
+        if fetch(&url, &dest) || fetch(&format!("{}rust/{rel}", o.repo), &dest) {
             println!("[ OK ] {rel}");
         } else {
             println!("[FAIL] {rel}");

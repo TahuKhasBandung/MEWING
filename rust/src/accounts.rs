@@ -109,7 +109,7 @@ fn backup(path: &Path) -> Option<PathBuf> {
     fs::copy(path, &b).ok().map(|_| b)
 }
 
-fn write_config(cfg_path: &Path, cfg: &Value, dry_run: bool) -> Result<Option<PathBuf>, String> {
+pub fn write_config(cfg_path: &Path, cfg: &Value, dry_run: bool) -> Result<Option<PathBuf>, String> {
     let text = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
     // validate before touching disk
     serde_json::from_str::<Value>(&text).map_err(|e| format!("serialised config invalid: {e}"))?;
@@ -121,7 +121,7 @@ fn write_config(cfg_path: &Path, cfg: &Value, dry_run: bool) -> Result<Option<Pa
     Ok(b)
 }
 
-fn inbounds_for<'a>(cfg: &'a mut Value, proto: &str) -> Vec<&'a mut Value> {
+pub fn inbounds_for<'a>(cfg: &'a mut Value, proto: &str) -> Vec<&'a mut Value> {
     let mut out = Vec::new();
     if let Some(arr) = cfg.get_mut("inbounds").and_then(|v| v.as_array_mut()) {
         for ib in arr.iter_mut() {
@@ -131,6 +131,122 @@ fn inbounds_for<'a>(cfg: &'a mut Value, proto: &str) -> Vec<&'a mut Value> {
         }
     }
     out
+}
+
+
+/// True when the config has a client with this uuid in any inbound of `proto`.
+pub fn in_config(cfg: &Value, proto: &str, uuid: &str) -> bool {
+    let mut c = cfg.clone();
+    for ib in inbounds_for(&mut c, proto) {
+        if let Some(cl) = ib.get("settings").and_then(|s| s.get("clients")).and_then(|v| v.as_array()) {
+            for x in cl {
+                let id = x.get("id").or_else(|| x.get("password")).and_then(|v| v.as_str());
+                if id == Some(uuid) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Users that are in the DB but missing from the Xray config (locked).
+pub fn locked_users(cfg: &Value, db_dir: &Path, proto: &str) -> Vec<Entry> {
+    read_db(db_dir, proto).into_iter().filter(|e| !in_config(cfg, proto, &e.uuid)).collect()
+}
+
+/// Lock: drop the client from the config only (DB row stays).
+pub fn lock_client(cfg_path: &Path, proto: &str, user: &str) -> Result<String, String> {
+    let text = fs::read_to_string(cfg_path).map_err(|e| format!("baca config: {e}"))?;
+    let mut cfg = parse_xray(&text).map_err(|e| format!("config tidak bisa diparse: {e}"))?;
+    let mut removed = 0usize;
+    for ib in inbounds_for(&mut cfg, proto) {
+        if let Some(cl) = ib.get_mut("settings").and_then(|s| s.get_mut("clients")).and_then(|c| c.as_array_mut()) {
+            let before = cl.len();
+            cl.retain(|c| c.get("email").and_then(|v| v.as_str()) != Some(user));
+            removed += before - cl.len();
+        }
+    }
+    if removed == 0 {
+        return Err(format!("user {user} tidak ada di config {proto}"));
+    }
+    write_config(cfg_path, &cfg, false)?;
+    Ok(format!("lock {user}: {removed} klien dilepas dari config"))
+}
+
+/// Unlock: put the client back from its DB row.
+pub fn unlock_client(cfg_path: &Path, db_dir: &Path, proto: &str, user: &str) -> Result<String, String> {
+    let e = read_db(db_dir, proto)
+        .into_iter()
+        .find(|e| e.user == user)
+        .ok_or_else(|| format!("user {user} tidak ada di db {proto}"))?;
+    let text = fs::read_to_string(cfg_path).map_err(|e| format!("baca config: {e}"))?;
+    let mut cfg = parse_xray(&text).map_err(|e| format!("config tidak bisa diparse: {e}"))?;
+    if in_config(&cfg, proto, &e.uuid) {
+        return Ok(format!("unlock {user}: sudah aktif"));
+    }
+    let mut added = 0usize;
+    for ib in inbounds_for(&mut cfg, proto) {
+        let clients = ib
+            .get_mut("settings")
+            .and_then(|s| s.get_mut("clients"))
+            .and_then(|c| c.as_array_mut())
+            .ok_or("inbound tanpa settings.clients")?;
+        let mut client = json!({ "email": user });
+        match proto {
+            "trojan" => client["password"] = json!(e.uuid),
+            "shadowsocks" => {
+                client["password"] = json!(e.uuid);
+                client["method"] = json!("aes-128-gcm");
+            }
+            _ => {
+                client["id"] = json!(e.uuid);
+                if proto == "vmess" {
+                    client["alterId"] = json!(0);
+                }
+            }
+        }
+        clients.push(client);
+        added += 1;
+    }
+    write_config(cfg_path, &cfg, false)?;
+    Ok(format!("unlock {user}: ditambah ke {added} inbound"))
+}
+
+fn update_db_entry(db_dir: &Path, proto: &str, user: &str, f: impl FnOnce(&mut Entry)) -> Result<(), String> {
+    let mut db = read_db(db_dir, proto);
+    let e = db.iter_mut().find(|e| e.user == user).ok_or_else(|| format!("user {user} tidak ada di db {proto}"))?;
+    f(e);
+    write_db(db_dir, proto, &db).map_err(|e| format!("tulis db: {e}"))
+}
+
+/// Change the IP limit of an account (DB + /etc/kyt/limit/<proto>/ip/<user>).
+pub fn set_ip_limit(db_dir: &Path, proto: &str, user: &str, limit: &str) -> Result<String, String> {
+    let n: usize = limit.trim().parse().map_err(|_| "limit harus angka".to_string())?;
+    update_db_entry(db_dir, proto, user, |e| e.iplimit = n.to_string())?;
+    let dir = db_dir.join("kyt").join("limit").join(proto).join("ip");
+    if n == 0 {
+        let _ = fs::remove_file(dir.join(user));
+    } else {
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        fs::write(dir.join(user), format!("{n}\n")).map_err(|e| e.to_string())?;
+    }
+    Ok(format!("limit IP {proto} {user} -> {n}"))
+}
+
+/// Change the quota of an account (DB + /etc/<proto>/<user> in bytes).
+pub fn set_quota(db_dir: &Path, proto: &str, user: &str, gb: &str) -> Result<String, String> {
+    let g: u64 = gb.trim().parse().map_err(|_| "quota harus angka (GB)".to_string())?;
+    update_db_entry(db_dir, proto, user, |e| e.quota = g.to_string())?;
+    let dir = db_dir.join(proto);
+    let p = dir.join(user);
+    if g == 0 {
+        let _ = fs::remove_file(p);
+    } else {
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        fs::write(p, format!("{}\n", g * 1024 * 1024 * 1024)).map_err(|e| e.to_string())?;
+    }
+    Ok(format!("quota {proto} {user} -> {g} GB"))
 }
 
 /// Add a client to every inbound whose protocol matches (ws + grpc).

@@ -18,6 +18,7 @@ pub struct Ctx {
     pub domain_file: PathBuf,
     pub xray_bin: String,
     pub api: String,
+    pub www_dir: PathBuf,
 }
 
 impl Ctx {
@@ -29,11 +30,26 @@ impl Ctx {
             domain_file: PathBuf::from("/etc/xray/domain"),
             xray_bin: "/usr/local/bin/xray".into(),
             api: "127.0.0.1:10000".into(),
+            www_dir: PathBuf::from(crate::card::SAVE_DIR),
         }
     }
 }
 
 const W: usize = 60;
+const MANAGER_ITEMS: [&str; 12] = [
+    "Create",
+    "Trial",
+    "Renew",
+    "Delete",
+    "Check Login",
+    "List Member",
+    "List User Locked",
+    "Lock",
+    "Unlock",
+    "Detail Account",
+    "Change Limit IP",
+    "Change Limit Quota",
+];
 
 fn ask<R: BufRead>(r: &mut R) -> String {
     let mut s = String::new();
@@ -200,13 +216,51 @@ fn list_proto<Wr: Write>(w: &mut Wr, ctx: &Ctx, proto: &str) {
     }
 }
 
-fn add_proto<R: BufRead, Wr: Write>(r: &mut R, w: &mut Wr, ctx: &Ctx, proto: &str) {
-    let user = ask_prompt(r, w, "user: ");
-    let uuid = ask_prompt(r, w, "uuid (kosong=acak): ");
-    let days: u32 = ask_prompt(r, w, "hari: ").parse().unwrap_or(30);
-    let quota_gb = ask_prompt(r, w, "quota GB (0=tanpa): ");
-    let iplim = ask_prompt(r, w, "limit IP (0=tanpa): ");
-    let uuid_opt = if uuid.is_empty() { None } else { Some(uuid.as_str()) };
+fn manager_frame<Wr: Write>(w: &mut Wr, title: &str) {
+    let _ = writeln!(w);
+    rule(w);
+    let _ = writeln!(w, "{title}");
+    rule(w);
+    for (i, it) in MANAGER_ITEMS.iter().enumerate() {
+        let _ = writeln!(w, "[{:02}] {}", i + 1, it);
+    }
+    rule(w);
+    let _ = writeln!(w, "Input x or [ Ctrl+C ] » To-Exit");
+    rule(w);
+}
+
+fn parse_choice(s: &str) -> Option<u32> {
+    s.trim().parse::<u32>().ok().filter(|n| (1..=12).contains(n))
+}
+
+/// 4 random chars like the bash trial scripts (`Trial-` + X-Z0-9).
+pub fn trial_suffix() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    const CS: &[u8] = b"XYZ0123456789";
+    let mut n = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0x1234abcd);
+    n ^= (std::process::id() as u64) << 17;
+    let mut s = String::new();
+    for _ in 0..4 {
+        n = n.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        s.push(CS[((n >> 33) as usize) % CS.len()] as char);
+    }
+    s
+}
+
+/// Create an xray account, write the quota/ip files, print the card and
+/// restart xray so the client is live immediately.
+fn create_xray<R: BufRead, Wr: Write>(
+    r: &mut R,
+    w: &mut Wr,
+    ctx: &Ctx,
+    proto: &str,
+    user: String,
+    uuid: Option<String>,
+    days: u32,
+    quota_gb: String,
+    iplim: String,
+) {
+    let uuid_opt = uuid.as_deref().filter(|s| !s.is_empty());
     match accounts::add(&ctx.cfg, &ctx.db_dir, proto, &user, days, uuid_opt, &quota_gb, &iplim, false) {
         Ok(m) => {
             let _ = writeln!(w, "OK {m}");
@@ -229,7 +283,6 @@ fn add_proto<R: BufRead, Wr: Write>(r: &mut R, w: &mut Wr, ctx: &Ctx, proto: &st
                 let www = std::env::var("VPNCTL_WWW_DIR").unwrap_or_else(|_| crate::card::SAVE_DIR.into());
                 let _ = crate::card::print_after_add(w, &ctx.db_dir, proto, &user, &host, &www);
             }
-            // make the new client live immediately
             let st = std::process::Command::new("systemctl").args(["restart", "xray"]).status();
             let _ = writeln!(w, "xray restart: {}", if st.map(|s| s.success()).unwrap_or(false) { "OK" } else { "GAGAL (cek manual)" });
         }
@@ -237,29 +290,55 @@ fn add_proto<R: BufRead, Wr: Write>(r: &mut R, w: &mut Wr, ctx: &Ctx, proto: &st
             let _ = writeln!(w, "GAGAL: {e}");
         }
     }
+    let _ = r;
+}
+
+/// Last time each user of `proto` was seen in the xray access log.
+fn seen_users(ctx: &Ctx, proto: &str) -> Vec<(String, String)> {
+    let log = std::fs::read_to_string("/var/log/xray/access.log").unwrap_or_default();
+    let known: Vec<String> = accounts::read_db(&ctx.db_dir, proto).into_iter().map(|e| e.user).collect();
+    let mut last: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    for line in log.lines().rev().take(4000) {
+        let Some(pos) = line.find("email: ") else { continue };
+        let user = line[pos + 7..].split_whitespace().next().unwrap_or("").to_string();
+        if user.is_empty() || !known.iter().any(|k| k == &user) {
+            continue;
+        }
+        last.entry(user).or_insert_with(|| line.chars().take(19).collect());
+    }
+    last.into_iter().collect()
 }
 
 fn proto_submenu<R: BufRead, Wr: Write>(r: &mut R, w: &mut Wr, ctx: &Ctx, proto: &str) {
     loop {
-        let _ = writeln!(w, "\n== {} ==", proto.to_uppercase());
-        let _ = writeln!(w, "[1] Daftar akun  [2] Tambah  [3] Hapus  [4] Renew  [0] Kembali");
-        let ch = ask_prompt(r, w, "Select : ");
-        match ch.as_str() {
-            "0" | "q" | "" => return,
-            "1" => list_proto(w, ctx, proto),
-            "2" => add_proto(r, w, ctx, proto),
-            "3" => {
+        manager_frame(w, &format!("{} MANAGER", proto.to_uppercase()));
+        let ch = ask_prompt(r, w, "Select menu : ");
+        if ch.eq_ignore_ascii_case("x") || ch.is_empty() {
+            return;
+        }
+        let Some(n) = parse_choice(&ch) else {
+            let _ = writeln!(w, "pilihan tidak dikenal");
+            continue;
+        };
+        match n {
+            1 => {
                 let user = ask_prompt(r, w, "user: ");
-                match accounts::remove(&ctx.cfg, &ctx.db_dir, proto, &user, false) {
-                    Ok(m) => {
-                        let _ = writeln!(w, "OK {m}");
-                    }
-                    Err(e) => {
-                        let _ = writeln!(w, "GAGAL: {e}");
-                    }
-                }
+                let uuid = ask_prompt(r, w, "uuid (kosong=acak): ");
+                let days: u32 = ask_prompt(r, w, "hari: ").parse().unwrap_or(30);
+                let quota = ask_prompt(r, w, "quota GB (0=tanpa): ");
+                let iplim = ask_prompt(r, w, "limit IP (0=tanpa): ");
+                create_xray(r, w, ctx, proto, user, Some(uuid), days, quota, iplim);
             }
-            "4" => {
+            2 => {
+                let days: u32 = ask_prompt(r, w, "masa aktif hari [1]: ").parse().unwrap_or(1);
+                let q = ask_prompt(r, w, "quota GB [2]: ");
+                let quota = if q.is_empty() { "2".into() } else { q };
+                let l = ask_prompt(r, w, "limit IP [2]: ");
+                let iplim = if l.is_empty() { "2".into() } else { l };
+                let user = format!("Trial-{}", trial_suffix());
+                create_xray(r, w, ctx, proto, user, None, days, quota, iplim);
+            }
+            3 => {
                 let user = ask_prompt(r, w, "user: ");
                 let days: u32 = ask_prompt(r, w, "hari: ").parse().unwrap_or(30);
                 match accounts::renew(&ctx.db_dir, proto, &user, days, false) {
@@ -271,36 +350,150 @@ fn proto_submenu<R: BufRead, Wr: Write>(r: &mut R, w: &mut Wr, ctx: &Ctx, proto:
                     }
                 }
             }
-            _ => {
-                let _ = writeln!(w, "pilihan tidak dikenal");
+            4 => {
+                let user = ask_prompt(r, w, "user: ");
+                match accounts::remove(&ctx.cfg, &ctx.db_dir, proto, &user, false) {
+                    Ok(m) => {
+                        let _ = writeln!(w, "OK {m}");
+                        restart_xray_if_live(ctx);
+                    }
+                    Err(e) => {
+                        let _ = writeln!(w, "GAGAL: {e}");
+                    }
+                }
             }
+            5 => {
+                let rows = seen_users(ctx, proto);
+                if rows.is_empty() {
+                    let _ = writeln!(w, "belum ada login terlihat di log");
+                }
+                for (u, t) in rows {
+                    let _ = writeln!(w, "{proto:<10} {u:<18} last login {t}");
+                }
+            }
+            6 => list_proto(w, ctx, proto),
+            7 => {
+                let text = std::fs::read_to_string(&ctx.cfg).unwrap_or_default();
+                if let Ok(cfg) = crate::parse_xray(&text) {
+                    let locked = accounts::locked_users(&cfg, &ctx.db_dir, proto);
+                    if locked.is_empty() {
+                        let _ = writeln!(w, "tidak ada user yang di-lock");
+                    }
+                    for e in locked {
+                        let _ = writeln!(w, "LOCKED {proto:<10} {:<18} exp {} uuid {}", e.user, e.exp, e.uuid);
+                    }
+                } else {
+                    let _ = writeln!(w, "config tidak bisa diparse");
+                }
+            }
+            8 => {
+                let user = ask_prompt(r, w, "user: ");
+                match accounts::lock_client(&ctx.cfg, proto, &user) {
+                    Ok(m) => {
+                        let _ = writeln!(w, "OK {m}");
+                        restart_xray_if_live(ctx);
+                    }
+                    Err(e) => {
+                        let _ = writeln!(w, "GAGAL: {e}");
+                    }
+                }
+            }
+            9 => {
+                let user = ask_prompt(r, w, "user: ");
+                match accounts::unlock_client(&ctx.cfg, &ctx.db_dir, proto, &user) {
+                    Ok(m) => {
+                        let _ = writeln!(w, "OK {m}");
+                        restart_xray_if_live(ctx);
+                    }
+                    Err(e) => {
+                        let _ = writeln!(w, "GAGAL: {e}");
+                    }
+                }
+            }
+            10 => {
+                let user = ask_prompt(r, w, "user: ");
+                let host = sysinfo::read_domain(&ctx.domain_file);
+                let www = ctx.www_dir.to_string_lossy().to_string();
+                if let Err(e) = crate::card::print_after_add(w, &ctx.db_dir, proto, &user, &host, &www) {
+                    let _ = writeln!(w, "GAGAL: {e}");
+                }
+            }
+            11 => {
+                let user = ask_prompt(r, w, "user: ");
+                let lim = ask_prompt(r, w, "limit IP baru: ");
+                match accounts::set_ip_limit(&ctx.db_dir, proto, &user, &lim) {
+                    Ok(m) => {
+                        let _ = writeln!(w, "OK {m}");
+                    }
+                    Err(e) => {
+                        let _ = writeln!(w, "GAGAL: {e}");
+                    }
+                }
+            }
+            12 => {
+                let user = ask_prompt(r, w, "user: ");
+                let gb = ask_prompt(r, w, "quota GB baru (0=tanpa): ");
+                match accounts::set_quota(&ctx.db_dir, proto, &user, &gb) {
+                    Ok(m) => {
+                        let _ = writeln!(w, "OK {m}");
+                    }
+                    Err(e) => {
+                        let _ = writeln!(w, "GAGAL: {e}");
+                    }
+                }
+            }
+            _ => {}
         }
     }
+}
+
+fn ssh_who_users(db: &std::path::Path) -> Vec<(String, String)> {
+    let out = std::process::Command::new("who").output();
+    let Ok(o) = out else { return Vec::new() };
+    let text = String::from_utf8_lossy(&o.stdout).to_string();
+    let known: Vec<String> = ssh::read_db(db).into_iter().map(|e| e.user).collect();
+    let mut v = Vec::new();
+    for line in text.lines() {
+        let mut f = line.split_whitespace();
+        let Some(u) = f.next() else { continue };
+        if !known.iter().any(|k| k == u) {
+            continue;
+        }
+        let rest: Vec<&str> = line.split_whitespace().collect();
+        let ip = rest.last().map(|s| s.trim_matches(|c| c == '(' || c == ')').to_string()).unwrap_or_default();
+        v.push((u.to_string(), ip));
+    }
+    v
+}
+
+fn ssh_update<F: FnOnce(&mut ssh::SshEntry)>(db: &std::path::Path, user: &str, f: F) -> Result<(), String> {
+    let mut v = ssh::read_db(db);
+    let e = v.iter_mut().find(|e| e.user == user).ok_or_else(|| format!("user {user} tidak ada di .ssh.db"))?;
+    f(e);
+    ssh::write_db(db, &v).map_err(|e| e.to_string())
 }
 
 fn ssh_submenu<R: BufRead, Wr: Write>(r: &mut R, w: &mut Wr, ctx: &Ctx) {
     let db = ctx.db_dir.join("ssh/.ssh.db");
     loop {
-        let _ = writeln!(w, "\n== SSH ==");
-        let _ = writeln!(w, "[1] Daftar akun  [2] Tambah  [3] Hapus  [4] Renew  [0] Kembali");
-        let ch = ask_prompt(r, w, "Select : ");
-        match ch.as_str() {
-            "0" | "q" | "" => return,
-            "1" => {
-                let rows = ssh::read_db(&db);
-                if rows.is_empty() {
-                    let _ = writeln!(w, "(kosong)");
-                }
-                for e in rows {
-                    let _ = writeln!(w, "ssh        {:<16} exp {} quota={} iplimit={}", e.user, e.exp, e.quota, e.iplimit);
-                }
-            }
-            "2" => {
+        manager_frame(w, "SSH MANAGER");
+        let ch = ask_prompt(r, w, "Select menu : ");
+        if ch.eq_ignore_ascii_case("x") || ch.is_empty() {
+            return;
+        }
+        let Some(n) = parse_choice(&ch) else {
+            let _ = writeln!(w, "pilihan tidak dikenal");
+            continue;
+        };
+        match n {
+            1 => {
                 let user = ask_prompt(r, w, "user: ");
                 let pw = ask_prompt(r, w, "password (kosong=acak): ");
                 let days: u32 = ask_prompt(r, w, "hari: ").parse().unwrap_or(30);
+                let quota = ask_prompt(r, w, "quota GB (0=tanpa): ");
+                let iplim = ask_prompt(r, w, "limit IP (0=tanpa): ");
                 let pw_opt = if pw.is_empty() { None } else { Some(pw.as_str()) };
-                match ssh::add(&db, &user, pw_opt, days, "0", "0", false) {
+                match ssh::add(&db, &user, pw_opt, days, &quota, &iplim, true) {
                     Ok(m) => {
                         let _ = writeln!(w, "OK {m}");
                     }
@@ -309,9 +502,14 @@ fn ssh_submenu<R: BufRead, Wr: Write>(r: &mut R, w: &mut Wr, ctx: &Ctx) {
                     }
                 }
             }
-            "3" => {
-                let user = ask_prompt(r, w, "user: ");
-                match ssh::remove(&db, &user, false) {
+            2 => {
+                let days: u32 = ask_prompt(r, w, "masa aktif hari [1]: ").parse().unwrap_or(1);
+                let q = ask_prompt(r, w, "quota GB [2]: ");
+                let quota = if q.is_empty() { "2".into() } else { q };
+                let l = ask_prompt(r, w, "limit IP [2]: ");
+                let iplim = if l.is_empty() { "2".into() } else { l };
+                let user = format!("trial-{}", trial_suffix().to_lowercase());
+                match ssh::add(&db, &user, None, days, &quota, &iplim, true) {
                     Ok(m) => {
                         let _ = writeln!(w, "OK {m}");
                     }
@@ -320,7 +518,7 @@ fn ssh_submenu<R: BufRead, Wr: Write>(r: &mut R, w: &mut Wr, ctx: &Ctx) {
                     }
                 }
             }
-            "4" => {
+            3 => {
                 let user = ask_prompt(r, w, "user: ");
                 let days: u32 = ask_prompt(r, w, "hari: ").parse().unwrap_or(30);
                 match ssh::renew(&db, &user, days, false) {
@@ -332,10 +530,133 @@ fn ssh_submenu<R: BufRead, Wr: Write>(r: &mut R, w: &mut Wr, ctx: &Ctx) {
                     }
                 }
             }
-            _ => {
-                let _ = writeln!(w, "pilihan tidak dikenal");
+            4 => {
+                let user = ask_prompt(r, w, "user: ");
+                match ssh::remove(&db, &user, true) {
+                    Ok(m) => {
+                        let _ = writeln!(w, "OK {m}");
+                    }
+                    Err(e) => {
+                        let _ = writeln!(w, "GAGAL: {e}");
+                    }
+                }
             }
+            5 => {
+                let rows = ssh_who_users(&db);
+                if rows.is_empty() {
+                    let _ = writeln!(w, "tidak ada sesi SSH aktif");
+                }
+                for (u, ip) in rows {
+                    let _ = writeln!(w, "ssh        {u:<18} online dari {ip}");
+                }
+            }
+            6 => {
+                let rows = ssh::read_db(&db);
+                if rows.is_empty() {
+                    let _ = writeln!(w, "(kosong)");
+                }
+                for e in rows {
+                    let _ = writeln!(w, "ssh        {:<18} exp {} quota={} iplimit={}", e.user, e.exp, e.quota, e.iplimit);
+                }
+            }
+            7 => {
+                let mut any = false;
+                for e in ssh::read_db(&db) {
+                    let out = std::process::Command::new("passwd").args(["-S", &e.user]).output();
+                    let st = out.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+                    // field 2: L = locked, P = usable password
+                    if st.split_whitespace().nth(1) == Some("L") {
+                        let _ = writeln!(w, "LOCKED ssh        {:<18} exp {}", e.user, e.exp);
+                        any = true;
+                    }
+                }
+                if !any {
+                    let _ = writeln!(w, "tidak ada user yang di-lock");
+                }
+            }
+            8 => {
+                let user = ask_prompt(r, w, "user: ");
+                let st = std::process::Command::new("passwd").args(["-l", &user]).status();
+                let _ = writeln!(w, "passwd -l {user}: {}", if st.map(|s| s.success()).unwrap_or(false) { "OK" } else { "GAGAL" });
+            }
+            9 => {
+                let user = ask_prompt(r, w, "user: ");
+                let st = std::process::Command::new("passwd").args(["-u", &user]).status();
+                let _ = writeln!(w, "passwd -u {user}: {}", if st.map(|s| s.success()).unwrap_or(false) { "OK" } else { "GAGAL" });
+            }
+            10 => {
+                let user = ask_prompt(r, w, "user: ");
+                match ssh::read_db(&db).into_iter().find(|e| e.user == user) {
+                    Some(e) => {
+                        let _ = writeln!(w, "user   : {}", e.user);
+                        let _ = writeln!(w, "pass   : {}", e.pass);
+                        let _ = writeln!(w, "exp    : {}", e.exp);
+                        let _ = writeln!(w, "quota  : {}", e.quota);
+                        let _ = writeln!(w, "iplimit: {}", e.iplimit);
+                    }
+                    None => {
+                        let _ = writeln!(w, "user tidak ada");
+                    }
+                }
+            }
+            11 => {
+                let user = ask_prompt(r, w, "user: ");
+                let lim = ask_prompt(r, w, "limit IP baru: ");
+                match lim.trim().parse::<usize>() {
+                    Ok(n) => {
+                        let r1 = ssh_update(&db, &user, |e| e.iplimit = n.to_string());
+                        let dir = ctx.db_dir.join("kyt").join("limit").join("ssh").join("ip");
+                        let _ = std::fs::create_dir_all(&dir);
+                        let _ = if n == 0 { std::fs::remove_file(dir.join(&user)).map(|_| ()) } else { std::fs::write(dir.join(&user), format!("{n}\n")).map(|_| ()) };
+                        match r1 {
+                            Ok(()) => {
+                                let _ = writeln!(w, "OK limit IP ssh {user} -> {n}");
+                            }
+                            Err(e) => {
+                                let _ = writeln!(w, "GAGAL: {e}");
+                            }
+                        }
+                    }
+                    Err(_) => {
+                        let _ = writeln!(w, "GAGAL: limit harus angka");
+                    }
+                }
+            }
+            12 => {
+                let user = ask_prompt(r, w, "user: ");
+                let gb = ask_prompt(r, w, "quota GB baru (0=tanpa): ");
+                match gb.trim().parse::<u64>() {
+                    Ok(g) => {
+                        let r1 = ssh_update(&db, &user, |e| e.quota = g.to_string());
+                        let p = ctx.db_dir.join("ssh").join(&user);
+                        if g == 0 {
+                            let _ = std::fs::remove_file(&p);
+                        } else {
+                            let _ = std::fs::write(&p, format!("{}\n", g * 1024 * 1024 * 1024));
+                        }
+                        match r1 {
+                            Ok(()) => {
+                                let _ = writeln!(w, "OK quota ssh {user} -> {g} GB");
+                            }
+                            Err(e) => {
+                                let _ = writeln!(w, "GAGAL: {e}");
+                            }
+                        }
+                    }
+                    Err(_) => {
+                        let _ = writeln!(w, "GAGAL: quota harus angka");
+                    }
+                }
+            }
+            _ => {}
         }
+    }
+}
+
+/// Restart the live xray only when the menu is pointing at the real config.
+fn restart_xray_if_live(ctx: &Ctx) {
+    if ctx.cfg == Path::new("/etc/xray/config.json") {
+        let _ = std::process::Command::new("systemctl").args(["restart", "xray"]).status();
     }
 }
 
@@ -633,9 +954,10 @@ mod tests {
         }
         std::fs::write(
             d.join("xray/config.json"),
-            r#"{"inbounds":[{"port":10001,"protocol":"vless","settings":{"clients":[]},"streamSettings":{"network":"ws"}}]}"#,
+            r#"{"inbounds":[{"port":10001,"protocol":"vless","settings":{"clients":[]},"streamSettings":{"network":"ws"}},{"port":10002,"protocol":"vmess","settings":{"clients":[]},"streamSettings":{"network":"ws"}}]}"#,
         )
         .unwrap();
+        std::fs::write(d.join("xray/domain"), "example.id\n").unwrap();
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
         std::fs::write(
             d.join("state/geo.txt"),
@@ -649,6 +971,7 @@ mod tests {
             domain_file: d.join("xray/domain"),
             xray_bin: "/nonexistent/xray".into(),
             api: "127.0.0.1:10000".into(),
+            www_dir: d.join("www"),
         };
         (c, d)
     }
@@ -684,8 +1007,8 @@ mod tests {
     #[test]
     fn vless_submenu_add_and_list() {
         let (c, d) = ctx();
-        // 03 -> vless submenu -> 2 add (user, uuid, days, quota, iplimit) -> 1 list -> 0 back -> q
-        let input = "03\n2\nbudi\n\n7\n10\n2\n1\n0\nq\n";
+        // 03 -> VLESS MANAGER -> [01] Create (user, uuid, days, quota, iplimit) -> [06] List Member -> x -> q
+        let input = "03\n1\nbudi\n\n7\n10\n2\n6\nx\nq\n";
         let mut r = Cursor::new(input.as_bytes());
         let mut out: Vec<u8> = Vec::new();
         run_ctx(&mut r, &mut out, &c).unwrap();
@@ -707,6 +1030,46 @@ mod tests {
         let s = String::from_utf8_lossy(&out);
         assert!(s.contains("port terpakai"), "{s}");
         assert!(s.contains("vless"), "{s}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn vmess_manager_trial_creates_card() {
+        let (c, d) = ctx();
+        // 02 -> VMESS MANAGER -> [02] Trial (hari default 1, quota default 2, limit default 2) -> x -> q
+        let mut r = Cursor::new("02\n2\n\n\n\nx\nq\n".as_bytes());
+        let mut out: Vec<u8> = Vec::new();
+        run_ctx(&mut r, &mut out, &c).unwrap();
+        let s = String::from_utf8_lossy(&out);
+        assert!(s.contains("⟨Vmess Account⟩"), "{s}");
+        assert!(s.contains("VMESS MANAGER"), "{s}");
+        assert!(s.contains("[12] Change Limit Quota"), "{s}");
+        assert!(s.contains("Input x or [ Ctrl+C ] » To-Exit"), "{s}");
+        let db = accounts::read_db(&d, "vmess");
+        assert_eq!(db.len(), 1);
+        assert!(db[0].user.starts_with("Trial-"), "{}", db[0].user);
+        assert_eq!(db[0].quota, "2");
+        assert_eq!(db[0].iplimit, "2");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn manager_lock_unlock_and_limits() {
+        let (c, d) = ctx();
+        let mut r = Cursor::new(
+            "03\n1\nbudi\n\n7\n5\n1\n11\nbudi\n4\n12\nbudi\n8\n8\nbudi\n7\n9\nbudi\n6\nx\nq\n".as_bytes(),
+        );
+        let mut out: Vec<u8> = Vec::new();
+        run_ctx(&mut r, &mut out, &c).unwrap();
+        let s = String::from_utf8_lossy(&out);
+        assert!(s.contains("OK lock budi"), "{s}");
+        assert!(s.contains("LOCKED vless"), "{s}");
+        assert!(s.contains("unlock budi"), "{s}");
+        assert!(s.contains("quota vless budi -> 8 GB"), "{s}");
+        assert!(s.contains("limit IP vless budi -> 4"), "{s}");
+        let e = &accounts::read_db(&d, "vless")[0];
+        assert_eq!(e.iplimit, "4");
+        assert_eq!(e.quota, "8");
         let _ = std::fs::remove_dir_all(&d);
     }
 }

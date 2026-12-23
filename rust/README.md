@@ -211,3 +211,20 @@ UUID/Password, NetWork, Path, ServiceName, URL TLS / HTTP / gRPC, ⟨Link Save A
 `accounts add` / `accounts remove` (CLI & menu) sekarang otomatis `systemctl restart xray`
 setelah menulis config supaya klien baru langsung aktif (sebelumnya akun baru ditolak
 `invalid user > user do not exist` sampai restart manual). Lewati dengan `--no-restart`.
+
+
+## Manager menu per layanan (tahap 14)
+
+Submenu SSH/Vmess/Vless/Trojan/Shadowsocks sekarang bergaya WIBU "MANAGER":
+header `VMESS MANAGER`, 12 item, footer `Input x or [ Ctrl+C ] » To-Exit`, prompt `Select menu : `.
+
+[01] Create · [02] Trial (Trial-XXXX, default 1 hari / 2 GB / 2 IP) · [03] Renew · [04] Delete ·
+[05] Check Login (xray: email terakhir di access.log; ssh: `who`) · [06] List Member ·
+[07] List User Locked (xray: ada di DB tapi tidak di config; ssh: `passwd -S` = L) ·
+[08] Lock (xray: klien dilepas dari config, DB tetap; ssh: `passwd -l`) ·
+[09] Unlock (pasang lagi dari DB / `passwd -u`) · [10] Detail Account (kartu penuh) ·
+[11] Change Limit IP (DB + `/etc/kyt/limit/<proto>/ip/<user>`) ·
+[12] Change Limit Quota (DB + `/etc/<proto>/<user>` bytes; ssh `/etc/ssh/<user>`).
+
+Helper baru di `accounts.rs`: `in_config`, `locked_users`, `lock_client`, `unlock_client`,
+`set_ip_limit`, `set_quota`. tests 43 lulus.

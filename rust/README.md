@@ -257,3 +257,21 @@ Semua pause menu berbunyi `Press any key to back on menu` dan di TTY menunggu sa
 - Setiap redraw dashboard/MANAGER menulis `\x1b[2J\x1b[H` (clear) sehingga layar baru
   MENGGANTI layar lama, bukan menumpuk ke bawah. Exit manager (`x`) → dashboard bersih lagi;
   `q` → keluar.
+
+
+## Installer Rust (tahap 18)
+
+`vpnctl install` = port Rust tahap awal `main.sh` (idempoten, aman diulang):
+
+1. `apt-get install` paket dasar (haproxy nginx curl wget unzip jq openssl socat cron net-tools dropbear iptables) — lewati dengan `--no-apt`
+2. 20 direktori + file DB (`/etc/{vmess,vless,trojan,shadowsocks}/.<p>.db`, `.ssh.db`, `.bot.db`) + `/etc/xray/ipvps`
+3. Xray core terbaru (`Xray-linux-64.zip` → `/usr/local/bin/xray`) + geoip/geosite Loyalsoldier → `/usr/local/share/xray`
+4. config: ambil `config/config.json` repo → buang komentar `#` → `normalise_config()` (api+stats, outbounds `direct`/`blocked`, routing api→api, placeholder `xxx`→domain) → `/etc/xray/config.json`; `/etc/xray/domain`
+5. `config/haproxy.cfg`, `config/nginx.conf`, `config/xray.conf` repo (`xxx`→domain)
+6. sertifikat: self-signed openssl (default) atau `--acme` (acme.sh standalone) → `/etc/xray/xray.crt|key` + `/etc/haproxy/hap.pem`
+7. `/etc/systemd/system/xray.service` + `systemctl enable --now xray nginx haproxy`
+8. wrapper `/usr/local/sbin/menu` + symlink `/usr/bin/menu` + blok auto-menu di `/root/.profile`
+9. enable timer `vpnctl-*` jika ada
+
+Flag: `--domain D`, `--force` (tulis ulang file yang ada, backup `.bak-<epoch>`), `--no-apt`, `--acme`, `--dry-run`, `--repo URL`.
+Tes: `normalise_config`, unit/profile text, write_file+backup (46 tests lulus). Dry-run live: 20 folder OK, file yang sudah ada SKIP.

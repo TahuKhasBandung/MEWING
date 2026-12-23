@@ -14,6 +14,7 @@ mod menu;
 mod pybridge;
 mod bw;
 mod card;
+mod install;
 mod sysinfo;
 mod selftest;
 
@@ -762,6 +763,22 @@ fn main() {
         "quota" => quota_cmd(&args[1..]),
         "expire" => expire_cmd(&args[1..]),
         "backup" | "restore" | "clearlog" | "domain" | "autokill" => util_cmd(&args[0], &args[1..]),
+        "install" => {
+            let mut o = install::Opts::default();
+            let a = &args[1..];
+            for (i, x) in a.iter().enumerate() {
+                match x.as_str() {
+                    "--domain" => o.domain = a.get(i + 1).cloned(),
+                    "--no-apt" => o.no_apt = true,
+                    "--acme" => o.acme = true,
+                    "--force" => o.force = true,
+                    "--dry-run" => o.dry_run = true,
+                    "--repo" => o.repo = a.get(i + 1).cloned().unwrap_or_else(|| install::DEFAULT_REPO.into()),
+                    _ => {}
+                }
+            }
+            install::run(&o);
+        }
         "selftest" => {
             let mut fail = 0;
             let checks = selftest::run();

@@ -63,6 +63,12 @@ fn ask_prompt<R: BufRead, Wr: Write>(r: &mut R, w: &mut Wr, p: &str) -> String {
     ask(r)
 }
 
+fn pause<R: BufRead, Wr: Write>(r: &mut R, w: &mut Wr) {
+    let _ = write!(w, "\nTekan Enter untuk lanjut...");
+    let _ = w.flush();
+    let _ = ask(r);
+}
+
 fn pad(s: &str) -> String {
     let n = s.chars().count();
     if n >= W - 2 {
@@ -444,6 +450,7 @@ fn proto_submenu<R: BufRead, Wr: Write>(r: &mut R, w: &mut Wr, ctx: &Ctx, proto:
             }
             _ => {}
         }
+        pause(r, w);
     }
 }
 
@@ -650,6 +657,7 @@ fn ssh_submenu<R: BufRead, Wr: Write>(r: &mut R, w: &mut Wr, ctx: &Ctx) {
             }
             _ => {}
         }
+        pause(r, w);
     }
 }
 
@@ -923,6 +931,7 @@ pub fn run_ctx<R: BufRead, Wr: Write>(r: &mut R, w: &mut Wr, ctx: &Ctx) -> std::
         if step(r, w, ctx, &ch)? {
             return Ok(());
         }
+        pause(r, w);
     }
 }
 
@@ -1008,7 +1017,7 @@ mod tests {
     fn vless_submenu_add_and_list() {
         let (c, d) = ctx();
         // 03 -> VLESS MANAGER -> [01] Create (user, uuid, days, quota, iplimit) -> [06] List Member -> x -> q
-        let input = "03\n1\nbudi\n\n7\n10\n2\n6\nx\nq\n";
+        let input = "03\n1\nbudi\n\n7\n10\n2\n\n6\n\nx\n\nq\n";
         let mut r = Cursor::new(input.as_bytes());
         let mut out: Vec<u8> = Vec::new();
         run_ctx(&mut r, &mut out, &c).unwrap();
@@ -1024,7 +1033,7 @@ mod tests {
     #[test]
     fn status_and_ports_work() {
         let (c, d) = ctx();
-        let mut r = Cursor::new("15\n17\nq\n".as_bytes());
+        let mut r = Cursor::new("15\n\n17\n\nq\n".as_bytes());
         let mut out: Vec<u8> = Vec::new();
         run_ctx(&mut r, &mut out, &c).unwrap();
         let s = String::from_utf8_lossy(&out);
@@ -1037,7 +1046,7 @@ mod tests {
     fn vmess_manager_trial_creates_card() {
         let (c, d) = ctx();
         // 02 -> VMESS MANAGER -> [02] Trial (hari default 1, quota default 2, limit default 2) -> x -> q
-        let mut r = Cursor::new("02\n2\n\n\n\nx\nq\n".as_bytes());
+        let mut r = Cursor::new("02\n2\n\n\n\n\nx\n\nq\n".as_bytes());
         let mut out: Vec<u8> = Vec::new();
         run_ctx(&mut r, &mut out, &c).unwrap();
         let s = String::from_utf8_lossy(&out);
@@ -1057,7 +1066,7 @@ mod tests {
     fn manager_lock_unlock_and_limits() {
         let (c, d) = ctx();
         let mut r = Cursor::new(
-            "03\n1\nbudi\n\n7\n5\n1\n11\nbudi\n4\n12\nbudi\n8\n8\nbudi\n7\n9\nbudi\n6\nx\nq\n".as_bytes(),
+            "03\n1\nbudi\n\n7\n5\n1\n\n11\nbudi\n4\n\n12\nbudi\n8\n\n8\nbudi\n\n7\n\n9\nbudi\n\n6\n\nx\n\nq\n".as_bytes(),
         );
         let mut out: Vec<u8> = Vec::new();
         run_ctx(&mut r, &mut out, &c).unwrap();

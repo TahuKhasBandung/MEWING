@@ -228,3 +228,10 @@ header `VMESS MANAGER`, 12 item, footer `Input x or [ Ctrl+C ] » To-Exit`, prom
 
 Helper baru di `accounts.rs`: `in_config`, `locked_users`, `lock_client`, `unlock_client`,
 `set_ip_limit`, `set_quota`. tests 43 lulus.
+
+
+## Pause setelah aksi (tahap 15)
+
+Semua aksi menu (dashboard maupun MANAGER) berhenti dulu di `Tekan Enter untuk lanjut...` sebelum
+layar digambar ulang, supaya output penting (kartu akun / hasil list) tidak langsung tergeser
+keluar layar. `x` di MANAGER kembali ke dashboard, `q`/`0` keluar.

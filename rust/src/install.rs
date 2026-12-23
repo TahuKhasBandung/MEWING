@@ -20,11 +20,20 @@ pub struct Opts {
     pub force: bool,
     pub repo: String,
     pub dry_run: bool,
+    pub early: bool,
 }
 
 impl Default for Opts {
     fn default() -> Self {
-        Opts { domain: None, no_apt: false, acme: false, force: false, repo: DEFAULT_REPO.into(), dry_run: false }
+        Opts {
+            domain: None,
+            no_apt: false,
+            acme: false,
+            force: false,
+            repo: DEFAULT_REPO.into(),
+            dry_run: false,
+            early: false,
+        }
     }
 }
 
@@ -399,9 +408,274 @@ pub fn run(o: &Opts) {
         }
     }
 
+    if !o.early {
+        stages_rest(o, &domain);
+    }
+
     let g = sysinfo::geo(Path::new("/var/lib/vpnctl"));
     println!("\nSelesai. Domain {domain} · IP {} · menu: ketik `menu`", g.ip);
     println!("Catatan: cert self-signed → klien pakai link TLS butuh allow-insecure; jalankan `vpnctl install --acme` untuk Let's Encrypt.");
+}
+
+
+pub fn rc_local_unit() -> &'static str {
+    "[Unit]
+Description=/etc/rc.local
+ConditionPathExists=/etc/rc.local
+[Service]
+Type=forking
+ExecStart=/etc/rc.local start
+TimeoutSec=0
+StandardOutput=tty
+RemainAfterExit=yes
+SysVStartPriority=99
+[Install]
+WantedBy=multi-user.target
+"
+}
+
+pub fn rc_local_script() -> &'static str {
+    "#!/bin/sh -e\n# rc.local\n# Disable IPv6\necho 1 > /proc/sys/net/ipv6/conf/all/disable_ipv6\nexit 0\n"
+}
+
+/// BitTorrent string-block rules from `ins_epro` (applied to FORWARD).
+pub const BT_RULES: [&str; 11] = [
+    "get_peers",
+    "announce_peer",
+    "find_node",
+    "BitTorrent",
+    "BitTorrent protocol",
+    "peer_id=",
+    ".torrent",
+    "announce.php?passkey=",
+    "torrent",
+    "announce",
+    "info_hash",
+];
+
+fn run_fetched_script(o: &Opts, url: &str, name: &str) -> bool {
+    if o.dry_run {
+        return true;
+    }
+    let tmp = format!("/tmp/vpnctl-{name}");
+    let ok = fetch(url, Path::new(&tmp)) && sh("chmod", &["+x", &tmp]) && sh("bash", &[&tmp]);
+    let _ = fs::remove_file(&tmp);
+    ok
+}
+
+/// Bagian lanjutan `main.sh`: timezone/rc-local, sshd/dropbear, udp-mini,
+/// SlowDNS, udp-custom, vnstat, openvpn, backup, swap, fail2ban, ws (ePro).
+fn stages_rest(o: &Opts, domain: &str) {
+    let _ = domain;
+    // 1. timezone, rc.local, IPv6 off
+    if o.dry_run {
+        log(true, "timezone + rc.local", "Asia/Jakarta, rc-local.service, disable IPv6");
+    } else {
+        let tz = sh("timedatectl", &["set-timezone", "Asia/Jakarta"]);
+        let _ = write_file(Path::new("/etc/systemd/system/rc-local.service"), rc_local_unit(), true, false);
+        let _ = write_file(Path::new("/etc/rc.local"), rc_local_script(), true, false);
+        let _ = sh("chmod", &["+x", "/etc/rc.local"]);
+        let _ = sh("systemctl", &["enable", "--now", "rc-local"]);
+        let _ = fs::write("/etc/sysctl.d/99-disable-ipv6.conf", "net.ipv6.conf.all.disable_ipv6=1\n");
+        let _ = sh("sysctl", &["-w", "net.ipv6.conf.all.disable_ipv6=1"]);
+        log(tz, "timezone + rc.local", "Asia/Jakarta · rc-local · IPv6 off");
+    }
+
+    // 2. sshd config from repo (skip kalau sudah ada)
+    if Path::new("/etc/ssh/sshd_config").exists() && !o.force {
+        log(false, "sshd_config", "sudah ada");
+    } else if o.dry_run {
+        log(true, "sshd_config", "akan unduh files/sshd");
+    } else {
+        let tmp = "/tmp/vpnctl-sshd";
+        let ok = fetch(&format!("{}files/sshd", o.repo), Path::new(tmp))
+            && fs::read_to_string(tmp)
+                .map(|t| write_file(Path::new("/etc/ssh/sshd_config"), &t.replace("AcceptEnv", "#AcceptEnv"), o.force, false).unwrap_or(false))
+                .unwrap_or(false);
+        let _ = fs::remove_file(tmp);
+        let _ = sh("chmod", &["700", "/etc/ssh/sshd_config"]);
+        let _ = sh("systemctl", &["restart", "ssh"]);
+        log(ok, "sshd_config", "files/sshd → /etc/ssh/sshd_config");
+    }
+
+    // 3. dropbear config
+    if Path::new("/etc/default/dropbear").exists() && !o.force {
+        log(false, "dropbear config", "sudah ada");
+    } else if o.dry_run {
+        log(true, "dropbear config", "akan unduh config/dropbear.conf (port 143, 109)");
+    } else {
+        let tmp = "/tmp/vpnctl-dropbear.conf";
+        let ok = fetch(&format!("{}config/dropbear.conf", o.repo), Path::new(tmp))
+            && fs::read_to_string(tmp)
+                .map(|t| write_file(Path::new("/etc/default/dropbear"), &t, o.force, false).unwrap_or(false))
+                .unwrap_or(false);
+        let _ = fs::remove_file(tmp);
+        let _ = sh("systemctl", &["restart", "dropbear"]);
+        log(ok, "dropbear config", "/etc/default/dropbear (143, 109)");
+    }
+
+    // 4. udp-mini (badvpn) services
+    if Path::new("/usr/local/kyt/udp-mini").exists() && !o.force {
+        log(false, "udp-mini", "sudah ada");
+    } else if o.dry_run {
+        log(true, "udp-mini", "akan unduh files/udp-mini + service 1-3");
+    } else {
+        let _ = fs::create_dir_all("/usr/local/kyt");
+        let mut ok = fetch(&format!("{}files/udp-mini", o.repo), Path::new("/usr/local/kyt/udp-mini"));
+        let _ = sh("chmod", &["+x", "/usr/local/kyt/udp-mini"]);
+        for n in 1..=3 {
+            let svc = format!("udp-mini-{n}.service");
+            ok &= fetch(&format!("{}files/{svc}", o.repo), Path::new(&format!("/etc/systemd/system/{svc}")));
+            let _ = sh("systemctl", &["enable", "--now", &format!("udp-mini-{n}")]);
+        }
+        log(ok, "udp-mini", "/usr/local/kyt/udp-mini + udp-mini-1..3");
+    }
+
+    // 5. SlowDNS (files/nameserver)
+    if o.no_apt && false {
+        // placeholder: nameserver script may install its own deps
+    }
+    if o.dry_run {
+        log(true, "SlowDNS", "akan jalankan files/nameserver");
+    } else {
+        let ok = run_fetched_script(o, &format!("{}files/nameserver", o.repo), "nameserver");
+        log(ok, "SlowDNS", "files/nameserver");
+    }
+
+    // 6. udp-custom.sh
+    if o.dry_run {
+        log(true, "udp-custom", "akan jalankan udp-custom.sh");
+    } else {
+        let ok = run_fetched_script(o, &format!("{}udp-custom.sh", o.repo), "udp-custom.sh");
+        log(ok, "udp-custom", "udp-custom.sh");
+    }
+
+    // 7. vnstat
+    if o.no_apt {
+        log(false, "vnstat", "dilewati (--no-apt)");
+    } else if o.dry_run {
+        log(true, "vnstat", "apt install vnstat + enable");
+    } else {
+        let ok = sh("apt-get", &["install", "-y", "vnstat"]) && sh("systemctl", &["enable", "--now", "vnstat"]);
+        log(ok, "vnstat", "paket + enable");
+    }
+
+    // 8. openvpn
+    if o.dry_run {
+        log(true, "openvpn", "akan jalankan files/openvpn");
+    } else {
+        let ok = run_fetched_script(o, &format!("{}files/openvpn", o.repo), "openvpn");
+        log(ok, "openvpn", "files/openvpn");
+    }
+
+    // 9. backup (rclone, msmtp, wondershaper, ipserver)
+    if Path::new("/root/.config/rclone/rclone.conf").exists() && !o.force {
+        log(false, "backup rclone/msmtp", "sudah ada");
+    } else if o.dry_run {
+        log(true, "backup rclone/msmtp", "rclone.conf, msmtprc, ipserver");
+    } else {
+        let _ = fetch(&format!("{}config/rclone.conf", o.repo), Path::new("/root/.config/rclone/rclone.conf"));
+        if !Path::new("/etc/msmtprc").exists() {
+            let _ = fs::write(
+                "/etc/msmtprc",
+                "defaults\ntls on\ntls_starttls on\ntls_trust_file /etc/ssl/certs/ca-certificates.crt\n\naccount default\nhost smtp.gmail.com\nport 587\nauth on\nuser your_email@gmail.com\nfrom your_email@gmail.com\npassword your_app_password\nlogfile ~/.msmtp.log\n",
+            );
+        }
+        let ok = run_fetched_script(o, &format!("{}files/ipserver", o.repo), "ipserver");
+        log(ok, "backup rclone/msmtp", "rclone.conf + msmtprc + ipserver");
+    }
+
+    // 10. swap 1G (kalau belum ada swap aktif)
+    let swap_total = fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|t| t.lines().find(|l| l.starts_with("SwapTotal:")).and_then(|l| l.split_whitespace().nth(1).and_then(|v| v.parse::<u64>().ok())))
+        .unwrap_or(0);
+    if swap_total > 0 || Path::new("/swapfile").exists() {
+        log(false, "swap 1G", "sudah ada swap aktif");
+    } else if o.dry_run {
+        log(true, "swap 1G", "dd /swapfile 1G, mkswap, swapon, fstab");
+    } else {
+        let ok = sh("dd", &["if=/dev/zero", "of=/swapfile", "bs=1M", "count=1024"])
+            && sh("chmod", &["600", "/swapfile"])
+            && sh("mkswap", &["/swapfile"])
+            && sh("swapon", &["/swapfile"]);
+        if ok {
+            let fstab = fs::read_to_string("/etc/fstab").unwrap_or_default();
+            if !fstab.contains("/swapfile") {
+                let _ = fs::write("/etc/fstab", format!("{fstab}/swapfile      swap swap   defaults    0 0\n"));
+            }
+        }
+        log(ok, "swap 1G", "/swapfile + /etc/fstab");
+    }
+
+    // 11. fail2ban + banner
+    let banner_ok = fs::read_to_string("/etc/kyt.txt").is_ok() && !o.force;
+    if o.dry_run {
+        log(true, "fail2ban + banner", "apt fail2ban, /etc/kyt.txt, Banner di sshd_config");
+    } else {
+        let apt = o.no_apt || (sh("apt-get", &["install", "-y", "fail2ban"]) && sh("systemctl", &["enable", "--now", "fail2ban"]));
+        let _ = fs::create_dir_all("/usr/local/ddos");
+        let mut ok = apt;
+        if !banner_ok {
+            let tmp = "/tmp/vpnctl-issue.net";
+            if fetch(&format!("{}files/issue.net", o.repo), Path::new(tmp)) {
+                if let Ok(t) = fs::read_to_string(tmp) {
+                    let _ = write_file(Path::new("/etc/kyt.txt"), &t, true, false);
+                }
+            }
+            let _ = fs::remove_file(tmp);
+        }
+        let cfg = fs::read_to_string("/etc/ssh/sshd_config").unwrap_or_default();
+        if !cfg.contains("Banner /etc/kyt.txt") {
+            let _ = fs::write("/etc/ssh/sshd_config", format!("{cfg}\nBanner /etc/kyt.txt\n"));
+            let _ = sh("systemctl", &["reload", "ssh"]);
+        }
+        ok &= Path::new("/etc/kyt.txt").exists();
+        log(ok, "fail2ban + banner", "fail2ban, /etc/kyt.txt, Banner sshd");
+    }
+
+    // 12. ePro (ws) + BitTorrent string rules
+    if Path::new("/usr/bin/ws").exists() && !o.force {
+        log(false, "ws (ePro) + iptables", "ws sudah ada");
+    } else if o.dry_run {
+        log(true, "ws (ePro) + iptables", "files/ws, tun.conf, ws.service, 11 rule FORWARD");
+    } else {
+        let mut ok = fetch(&format!("{}files/ws", o.repo), Path::new("/usr/bin/ws"));
+        ok &= fetch(&format!("{}config/tun.conf", o.repo), Path::new("/usr/bin/tun.conf"));
+        ok &= fetch(&format!("{}files/ws.service", o.repo), Path::new("/etc/systemd/system/ws.service"));
+        let _ = sh("chmod", &["+x", "/usr/bin/ws", "/etc/systemd/system/ws.service"]);
+        let _ = sh("chmod", &["644", "/usr/bin/tun.conf"]);
+        let _ = sh("systemctl", &["daemon-reload"]);
+        let _ = sh("systemctl", &["enable", "--now", "ws"]);
+        let _ = fetch(&format!("{}files/ftvpn", o.repo), Path::new("/usr/sbin/ftvpn"));
+        let _ = sh("chmod", &["+x", "/usr/sbin/ftvpn"]);
+        for needle in BT_RULES {
+            let exists = Command::new("iptables")
+                .args(["-C", "FORWARD", "-m", "string", "--string", needle, "--algo", "bm", "-j", "DROP"])
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            if !exists {
+                let _ = sh("iptables", &["-A", "FORWARD", "-m", "string", "--string", needle, "--algo", "bm", "-j", "DROP"]);
+            }
+        }
+        let _ = sh("sh", &["-c", "iptables-save > /etc/iptables.up.rules"]);
+        let _ = sh("netfilter-persistent", &["save"]);
+        log(ok, "ws (ePro) + iptables", "ws binary/service + aturan BitTorrent");
+    }
+
+    // 13. final enable/restart
+    if o.dry_run {
+        log(true, "final restart", "systemctl restart xray nginx haproxy; enable ws fail2ban dropbear");
+    } else {
+        for svc in ["xray", "nginx", "haproxy"] {
+            let _ = sh("systemctl", &["restart", svc]);
+        }
+        for svc in ["ws", "fail2ban", "dropbear", "cron", "rc-local"] {
+            let _ = sh("systemctl", &["enable", "--now", svc]);
+        }
+        log(true, "final restart", "xray nginx haproxy + enable ws/fail2ban/dropbear");
+    }
 }
 
 #[cfg(test)]
@@ -449,5 +723,13 @@ mod tests {
         let baks: Vec<_> = fs::read_dir(&d).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains("bak-")).collect();
         assert!(!baks.is_empty());
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn rc_local_and_bt_rules_text() {
+        assert!(rc_local_unit().contains("ExecStart=/etc/rc.local start"));
+        assert!(rc_local_script().contains("disable_ipv6"));
+        assert_eq!(BT_RULES.len(), 11);
+        assert!(BT_RULES.contains(&"BitTorrent protocol"));
     }
 }

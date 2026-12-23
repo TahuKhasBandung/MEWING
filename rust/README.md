@@ -275,3 +275,23 @@ Semua pause menu berbunyi `Press any key to back on menu` dan di TTY menunggu sa
 
 Flag: `--domain D`, `--force` (tulis ulang file yang ada, backup `.bak-<epoch>`), `--no-apt`, `--acme`, `--dry-run`, `--repo URL`.
 Tes: `normalise_config`, unit/profile text, write_file+backup (46 tests lulus). Dry-run live: 20 folder OK, file yang sudah ada SKIP.
+
+
+## Installer lanjutan (tahap 19)
+
+`vpnctl install` (tanpa `--early`) melanjutkan sisa `main.sh`:
+
+- timezone Asia/Jakarta, `rc-local.service` + `/etc/rc.local`, IPv6 off (`99-disable-ipv6.conf`)
+- `files/sshd` → `/etc/ssh/sshd_config` (skip kalau ada; restart ssh)
+- `config/dropbear.conf` → `/etc/default/dropbear` (port 143 + 109)
+- `files/udp-mini` → `/usr/local/kyt/udp-mini` + `udp-mini-1..3.service`
+- SlowDNS (`files/nameserver`), udp-custom (`udp-custom.sh`)
+- vnstat (apt + enable), openvpn (`files/openvpn`)
+- backup: `config/rclone.conf`, `/etc/msmtprc`, `files/ipserver`
+- swap 1G (kalau belum ada swap aktif) + fstab
+- fail2ban + banner `/etc/kyt.txt` (`files/issue.net`) + `Banner` di sshd_config + `/usr/local/ddos`
+- ePro ws: `files/ws` → `/usr/bin/ws`, `config/tun.conf`, `files/ws.service`, enable ws, `/usr/sbin/ftvpn`,
+  11 aturan iptables FORWARD string (BitTorrent) + `iptables-save` + `netfilter-persistent save`
+- final: restart xray/nginx/haproxy, enable ws/fail2ban/dropbear/cron/rc-local
+
+Flag `--early` berhenti setelah bagian tahap awal. Dry-run live: 15 tahap tampil OK/SKIP; tests 47 lulus.

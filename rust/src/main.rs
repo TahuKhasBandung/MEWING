@@ -773,6 +773,7 @@ fn main() {
                     "--acme" => o.acme = true,
                     "--force" => o.force = true,
                     "--dry-run" => o.dry_run = true,
+                    "--early" => o.early = true,
                     "--repo" => o.repo = a.get(i + 1).cloned().unwrap_or_else(|| install::DEFAULT_REPO.into()),
                     _ => {}
                 }

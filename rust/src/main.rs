@@ -199,18 +199,29 @@ pub fn xray_check(path: &Path) -> Result<(bool, String), String> {
 
 fn usage() -> ! {
     eprintln!(
-        "vpnctl {ver} — MEWING helper\n\n\
+        "vpnctl {ver} — MEWING helper (Rust port)\n\n\
 USAGE:\n  \
-vpnctl ports                                  list bound ports\n  \
-vpnctl free <from> <count>                    suggest free ports\n  \
-vpnctl xray check [file]                      inspect /etc/xray/config.json\n  \
-vpnctl accounts list [--db-dir DIR]           list accounts from .*.db files\n  \
-vpnctl accounts add --proto P --user U --days N [--uuid X] [--config F] [--db-dir D] [--dry-run]\n  \
-vpnctl accounts remove --proto P --user U [--config F] [--db-dir D] [--dry-run]\n  \
-vpnctl accounts renew --proto P --user U --days N [--db-dir D] [--dry-run]\n  \
-vpnctl ssh list | add --user U [--password P] --days N [--quota GB] [--iplimit N] [--system]\n  vpnctl ssh remove --user U | renew --user U --days N   [--db FILE]\n  \
-vpnctl status | expire [--apply] | fix-json [--apply] | quota check | limit check | menu\n\
-proto: vless | vmess | trojan | shadowsocks.  Config default: /etc/xray/config.json, db dir: /etc\n",
+vpnctl menu                                   dashboard interaktif (auto saat login SSH)\n  \
+vpnctl status                                 ringkasan akun + config\n  \
+vpnctl accounts list|add|remove|renew|card    akun vless/vmess/trojan/shadowsocks\n  \
+vpnctl ssh list|add|remove|renew|sessions     akun SSH (.ssh.db)\n  \
+vpnctl limit check [--apply]                  cek limit IP (access.log + /etc/kyt/limit)\n  \
+vpnctl quota check [--apply]                  cek kuota dari xray stats\n  \
+vpnctl expire [--apply]                       hapus akun kedaluwarsa\n  \
+vpnctl fix-json [--apply]                     buang komentar # dari config.json\n  \
+vpnctl ports | free <from> <count>            port terpakai / saran port bebas\n  \
+vpnctl backup [--to F] | restore F            backup/restore /etc config\n  \
+vpnctl clearlog [--apply] | domain [D] [--apply] | autokill on|off|status\n  \
+vpnctl selftest                               11 cek sandbox /tmp (live tidak disentuh)\n  \
+vpnctl py <module|file.py> [args...]          jembatan python (mis. kyt)\n  \
+vpnctl bot status|run                         service bot kyt (python)\n  \
+vpnctl install [--domain D] [--early] [--acme] [--force] [--no-apt] [--dry-run]\n  \
+vpnctl update [--dry-run] [--no-build]        tarik rust/ dari GitHub, build, install\n  \
+vpnctl warp [cmd]                             Warp Manager / warp.sh\n  \
+vpnctl license [--url URL]                    cek zta permision untuk IP ini\n  \
+vpnctl uninstall [--dry-run]                  lepas NoobzVpn-Server\n  \
+vpnctl xray check [file]                      inspeksi /etc/xray/config.json\n\n\
+proto: vless | vmess | trojan | shadowsocks.  Config: /etc/xray/config.json, db dir: /etc\n",
         ver = env!("CARGO_PKG_VERSION")
     );
     std::process::exit(2);

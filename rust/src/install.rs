@@ -146,6 +146,7 @@ pub fn normalise_config(cfg: &mut Value, domain: &str) {
 
 pub fn xray_unit() -> &'static str {
     "[Unit]
+StartLimitIntervalSec=0
 Description=Xray Service
 Documentation=https://github.com
 After=network.target nss-lookup.target

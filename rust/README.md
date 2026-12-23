@@ -205,3 +205,9 @@ UUID/Password, NetWork, Path, ServiceName, URL TLS / HTTP / gRPC, ⟨Link Save A
 - `vpnctl accounts card --proto vmess --user Denji` → cetak ulang kartu + simpan ulang file.
 - Domain diambil dari `/etc/xray/domain` (override env `VPNCTL_DOMAIN_FILE`), web root env `VPNCTL_WWW_DIR`.
 - Diuji live: akun vmess `Denji` dibuat → klien Xray v26 lewat WS port 80 → `curl -x socks5` keluar IP 43.156.127.249, HTTP 200.
+
+## Auto-restart xray
+
+`accounts add` / `accounts remove` (CLI & menu) sekarang otomatis `systemctl restart xray`
+setelah menulis config supaya klien baru langsung aktif (sebelumnya akun baru ditolak
+`invalid user > user do not exist` sampai restart manual). Lewati dengan `--no-restart`.

@@ -229,6 +229,9 @@ fn add_proto<R: BufRead, Wr: Write>(r: &mut R, w: &mut Wr, ctx: &Ctx, proto: &st
                 let www = std::env::var("VPNCTL_WWW_DIR").unwrap_or_else(|_| crate::card::SAVE_DIR.into());
                 let _ = crate::card::print_after_add(w, &ctx.db_dir, proto, &user, &host, &www);
             }
+            // make the new client live immediately
+            let st = std::process::Command::new("systemctl").args(["restart", "xray"]).status();
+            let _ = writeln!(w, "xray restart: {}", if st.map(|s| s.success()).unwrap_or(false) { "OK" } else { "GAGAL (cek manual)" });
         }
         Err(e) => {
             let _ = writeln!(w, "GAGAL: {e}");

@@ -288,6 +288,16 @@ fn need(v: Option<String>, name: &str) -> String {
     }
 }
 
+fn reload_xray() {
+    let out = std::process::Command::new("systemctl").args(["restart", "xray"]).status();
+    let ok = out.map(|s| s.success()).unwrap_or(false);
+    if ok {
+        println!("xray di-restart (akun baru langsung aktif)");
+    } else {
+        eprintln!("PERINGATAN: gagal restart xray — jalankan `systemctl restart xray` manual");
+    }
+}
+
 fn accounts_cmd(args: &[String]) {
     let sub = args.first().map(|s| s.as_str()).unwrap_or("list");
     let f = parse_flags(args);
@@ -309,6 +319,9 @@ fn accounts_cmd(args: &[String]) {
             match accounts::add(Path::new(&f.config), db_dir, &proto, &user, days, f.uuid.as_deref(), &f.quota, &f.iplimit, f.dry_run) {
                 Ok(m) => {
                     println!("{m}");
+                    if !f.dry_run && !args.iter().any(|a| a == "--no-restart") {
+                        reload_xray();
+                    }
                     if !f.dry_run {
                         let dom_file = std::env::var("VPNCTL_DOMAIN_FILE").unwrap_or_else(|_| "/etc/xray/domain".into());
                         let www = std::env::var("VPNCTL_WWW_DIR").unwrap_or_else(|_| card::SAVE_DIR.into());
@@ -345,7 +358,12 @@ fn accounts_cmd(args: &[String]) {
             let proto = need(f.proto.clone(), "--proto");
             let user = need(f.user.clone(), "--user");
             match accounts::remove(Path::new(&f.config), db_dir, &proto, &user, f.dry_run) {
-                Ok(m) => println!("{m}"),
+                Ok(m) => {
+                    println!("{m}");
+                    if !f.dry_run && !args.iter().any(|a| a == "--no-restart") {
+                        reload_xray();
+                    }
+                }
                 Err(e) => {
                     eprintln!("gagal: {e}");
                     std::process::exit(1);

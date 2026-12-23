@@ -235,3 +235,15 @@ Helper baru di `accounts.rs`: `in_config`, `locked_users`, `lock_client`, `unloc
 Semua aksi menu (dashboard maupun MANAGER) berhenti dulu di `Tekan Enter untuk lanjut...` sebelum
 layar digambar ulang, supaya output penting (kartu akun / hasil list) tidak langsung tergeser
 keluar layar. `x` di MANAGER kembali ke dashboard, `q`/`0` keluar.
+
+
+## Trial ala WIBU (tahap 16)
+
+`[02] Trial` di MANAGER sekarang mengikuti alur video:
+`CREATE TRIAL <PROTO> ACCOUNT` → `Note: Input Hanya angka saja / Contoh: 30` → `Input Minutes : N`.
+Akun dibuat `Trial-XXXX` (default quota 1 GB, limit IP 1), lalu:
+`Dibuat Pada : 23 Dec, 2026`, `Aktif Selama : N Minutes`, dan penghapusan otomatis dijadwalkan
+dengan `systemd-run --on-active=Nmin --unit=trial-<proto>-<user>` yang menjalankan
+`vpnctl accounts remove --proto <p> --user <u>` (SSH: `vpnctl ssh remove --user u --system`).
+Semua pause menu berbunyi `Press any key to back on menu` dan di TTY menunggu satu tombol
+(`stty -icanon`) tanpa Enter; pada input pipa/tes cukup satu baris.

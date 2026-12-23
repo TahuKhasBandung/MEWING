@@ -64,9 +64,48 @@ fn ask_prompt<R: BufRead, Wr: Write>(r: &mut R, w: &mut Wr, p: &str) -> String {
 }
 
 fn pause<R: BufRead, Wr: Write>(r: &mut R, w: &mut Wr) {
-    let _ = write!(w, "\nTekan Enter untuk lanjut...");
+    let _ = write!(w, "\nPress any key to back on menu");
     let _ = w.flush();
-    let _ = ask(r);
+    // Interaktif (TTY): cukup satu tombol tanpa Enter. Non-TTY (tes/pipe): baca satu baris.
+    let tty = std::process::Command::new("sh")
+        .args(["-c", "test -t 0 && test -t 1"])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if tty {
+        let _ = std::process::Command::new("sh")
+            .args(["-c", "stty -icanon -echo; dd bs=1 count=1 of=/dev/null 2>/dev/null; stty icanon echo"])
+            .status();
+        let _ = writeln!(w);
+    } else {
+        let _ = ask(r);
+    }
+}
+
+fn date_nice() -> String {
+    let d = accounts::date_after(0);
+    let p: Vec<i64> = d.split('-').filter_map(|x| x.parse().ok()).collect();
+    if p.len() != 3 {
+        return d;
+    }
+    const M: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let mi = (p[1] as usize).clamp(1, 12) - 1;
+    format!("{:02} {}, {}", p[2], M[mi], p[0])
+}
+
+/// Hapus akun trial otomatis setelah `minutes` menit (systemd transient timer).
+fn schedule_delete(ctx: &Ctx, proto: &str, user: &str, minutes: u32) {
+    if ctx.cfg != Path::new("/etc/xray/config.json") || minutes == 0 {
+        return;
+    }
+    let (unit, cmd) = if proto == "ssh" {
+        (format!("trial-ssh-{user}"), format!("/usr/local/bin/vpnctl ssh remove --user {user} --system"))
+    } else {
+        (format!("trial-{proto}-{user}"), format!("/usr/local/bin/vpnctl accounts remove --proto {proto} --user {user}"))
+    };
+    let _ = std::process::Command::new("systemd-run")
+        .args(["--quiet", &format!("--on-active={minutes}min"), &format!("--unit={unit}"), "/bin/sh", "-c", &cmd])
+        .status();
 }
 
 fn pad(s: &str) -> String {
@@ -336,13 +375,18 @@ fn proto_submenu<R: BufRead, Wr: Write>(r: &mut R, w: &mut Wr, ctx: &Ctx, proto:
                 create_xray(r, w, ctx, proto, user, Some(uuid), days, quota, iplim);
             }
             2 => {
-                let days: u32 = ask_prompt(r, w, "masa aktif hari [1]: ").parse().unwrap_or(1);
-                let q = ask_prompt(r, w, "quota GB [2]: ");
-                let quota = if q.is_empty() { "2".into() } else { q };
-                let l = ask_prompt(r, w, "limit IP [2]: ");
-                let iplim = if l.is_empty() { "2".into() } else { l };
+                let _ = write!(
+                    w,
+                    "\nCREATE TRIAL {} ACCOUNT\n________________________\nNote: Input Hanya angka saja\nContoh: 30\n",
+                    proto.to_uppercase()
+                );
+                let minutes: u32 = ask_prompt(r, w, "Input Minutes : ").parse().unwrap_or(30);
+                let days = ((minutes + 1439) / 1440).max(1);
                 let user = format!("Trial-{}", trial_suffix());
-                create_xray(r, w, ctx, proto, user, None, days, quota, iplim);
+                create_xray(r, w, ctx, proto, user.clone(), None, days, "1".into(), "1".into());
+                let _ = writeln!(w, "Dibuat Pada   : {}", date_nice());
+                let _ = writeln!(w, "Aktif Selama  : {minutes} Minutes");
+                schedule_delete(ctx, proto, &user, minutes);
             }
             3 => {
                 let user = ask_prompt(r, w, "user: ");
@@ -510,15 +554,19 @@ fn ssh_submenu<R: BufRead, Wr: Write>(r: &mut R, w: &mut Wr, ctx: &Ctx) {
                 }
             }
             2 => {
-                let days: u32 = ask_prompt(r, w, "masa aktif hari [1]: ").parse().unwrap_or(1);
-                let q = ask_prompt(r, w, "quota GB [2]: ");
-                let quota = if q.is_empty() { "2".into() } else { q };
-                let l = ask_prompt(r, w, "limit IP [2]: ");
-                let iplim = if l.is_empty() { "2".into() } else { l };
+                let _ = write!(
+                    w,
+                    "\nCREATE TRIAL SSH ACCOUNT\n________________________\nNote: Input Hanya angka saja\nContoh: 30\n"
+                );
+                let minutes: u32 = ask_prompt(r, w, "Input Minutes : ").parse().unwrap_or(30);
+                let days = ((minutes + 1439) / 1440).max(1);
                 let user = format!("trial-{}", trial_suffix().to_lowercase());
-                match ssh::add(&db, &user, None, days, &quota, &iplim, true) {
+                schedule_delete(ctx, "ssh", &user, minutes);
+                match ssh::add(&db, &user, None, days, "1", "1", true) {
                     Ok(m) => {
                         let _ = writeln!(w, "OK {m}");
+                        let _ = writeln!(w, "Dibuat Pada   : {}", date_nice());
+                        let _ = writeln!(w, "Aktif Selama  : {minutes} Minutes");
                     }
                     Err(e) => {
                         let _ = writeln!(w, "GAGAL: {e}");
@@ -1046,19 +1094,21 @@ mod tests {
     fn vmess_manager_trial_creates_card() {
         let (c, d) = ctx();
         // 02 -> VMESS MANAGER -> [02] Trial (hari default 1, quota default 2, limit default 2) -> x -> q
-        let mut r = Cursor::new("02\n2\n\n\n\n\nx\n\nq\n".as_bytes());
+        let mut r = Cursor::new("02\n2\n30\n\nx\n\nq\n".as_bytes());
         let mut out: Vec<u8> = Vec::new();
         run_ctx(&mut r, &mut out, &c).unwrap();
         let s = String::from_utf8_lossy(&out);
         assert!(s.contains("⟨Vmess Account⟩"), "{s}");
+        assert!(s.contains("Input Minutes : "), "{s}");
+        assert!(s.contains("Aktif Selama  : 30 Minutes"), "{s}");
         assert!(s.contains("VMESS MANAGER"), "{s}");
         assert!(s.contains("[12] Change Limit Quota"), "{s}");
         assert!(s.contains("Input x or [ Ctrl+C ] » To-Exit"), "{s}");
         let db = accounts::read_db(&d, "vmess");
         assert_eq!(db.len(), 1);
         assert!(db[0].user.starts_with("Trial-"), "{}", db[0].user);
-        assert_eq!(db[0].quota, "2");
-        assert_eq!(db[0].iplimit, "2");
+        assert_eq!(db[0].quota, "1");
+        assert_eq!(db[0].iplimit, "1");
         let _ = std::fs::remove_dir_all(&d);
     }
 

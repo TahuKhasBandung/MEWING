@@ -202,10 +202,9 @@ pub fn print_after_add<W: std::io::Write>(
         .into_iter()
         .find(|e| e.user == user)
         .ok_or_else(|| format!("user {user} tidak ada di db {proto}"))?;
-    let bare = render(proto, user, &e.uuid, host, &e.exp, &e.iplimit);
-    let url = save(www_dir, proto, user, host, &render(proto, user, &e.uuid, host, &e.exp, &e.iplimit))?;
+    let url = format!("https://{host}:81/{proto}-{user}.txt");
     let full = render_with_save(proto, user, &e.uuid, host, &e.exp, &e.iplimit, Some(&url));
-    let _ = bare;
+    save(www_dir, proto, user, host, &full)?;
     write!(w, "{full}").map_err(|e| e.to_string())
 }
 

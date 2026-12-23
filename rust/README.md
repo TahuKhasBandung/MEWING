@@ -1,0 +1,143 @@
+# vpnctl — MEWING tunnel helper, port ke Rust
+
+Pengganti bertahap untuk `MEWING/main.sh` (bash) + `zta`. Mulai dari bagian
+yang aman: **baca-saja, tidak menyentuh service yang sedang jalan**.
+
+## Status
+
+| Tahap | Isi | Status |
+|---|---|---|
+| 1 | audit port dari `/proc/net/*`, saran port bebas, inspeksi `xray config.json` | selesai |
+| 2 | operasi akun VLESS/VMess/Trojan: list/add/remove/renew, JSON asli + backup + atomic write | selesai |
+| 3 | shadowsocks, akun SSH | selesai |
+| 4 | limit IP per-user (`limit check`) | selesai |
+| 5 | quota downlink (`quota check` via `xray api stats`) + sesi & limit SSH (`ssh sessions`, `ssh limit`) | selesai |
+| 6 | `status`, `expire` (delexp), `fix-json` (config → JSON ketat, backup) | selesai |
+| 7 | menu interaktif `vpnctl menu` | selesai |
+| 8 (live) | xray dipasang + config live jadi JSON ketat + service jalan | selesai 2026-12-23 |
+
+## Build & jalan
+
+```bash
+export PATH=$HOME/.cargo/bin:$PATH
+cd /opt/mewing-rs
+cargo test                 # 3 tes
+cargo build --release      # target/release/vpnctl
+./target/release/vpnctl ports
+./target/release/vpnctl free 3000 5
+./target/release/vpnctl xray check /etc/xray/config.json
+```
+
+## Perintah akun (tahap 2)
+
+```bash
+./target/release/vpnctl accounts list
+./target/release/vpnctl accounts add --proto vless --user demo --days 7 --dry-run
+./target/release/vpnctl accounts add --proto trojan --user demo --days 30 --uuid <uuid>
+./target/release/vpnctl accounts remove --proto vless --user demo
+./target/release/vpnctl accounts renew  --proto vless --user demo --days 30
+```
+
+- `--config` (default `/etc/xray/config.json`) dan `--db-dir` (default `/etc`) bisa diarahkan ke
+  salinan untuk uji coba; `--dry-run` tidak menulis apa pun.
+- `add` menambah klien ke **semua** inbound dengan protocol itu (WS + gRPC) dan menambah baris
+  di `/etc/<proto>/.<proto>.db` dengan format yang sama seperti menu bash (`#&` vless, `###` vmess,
+  `#!` trojan). Config ditulis sebagai **JSON ketat** (komentar marker dibuang), dengan backup
+  `config.bak-<epoch>` dan tulis atomik.
+
+## SSH & shadowsocks (tahap 3)
+
+```bash
+./target/release/vpnctl ssh list
+./target/release/vpnctl ssh add --user budi --password pw123 --days 7 --quota 10 --iplimit 2   # DB saja
+./target/release/vpnctl ssh add --user budi --days 7 --system   # + useradd/passwd/chage di OS
+./target/release/vpnctl ssh remove --user budi [--system]
+./target/release/vpnctl ssh renew  --user budi --days 30 [--system]
+./target/release/vpnctl accounts add --proto shadowsocks --user ssdemo --days 5 --config … --db-dir …
+```
+
+- Format `.ssh.db` sama dengan `menu/addssh`: `#ssh# <user> <pass> <quotaGB> <iplimit> "<DD Mon, YYYY>"`; header lain dipertahankan.
+- `--system` menjalankan `useradd -e -s /bin/false -M`, `passwd`, `userdel`, `chage -E` seperti bash; default **off** supaya aman diuji.
+- Shadowsocks: klien `{password, method: aes-128-gcm, email}` masuk ke inbound 10004 & 10008; DB `/etc/shadowsocks/.shadowsocks.db` dengan format `### user exp uuid`. Semua DB protokol kini memakai awalan `###` + kolom `quota iplimit` untuk vless/vmess/trojan (sesuai `menu/add*`).
+- Enforcement limit/quota masih di script lama (`files/limit-ip*`, `limittrojan.service` dll.) — belum di-port.
+
+## Limit IP (tahap 4)
+
+```bash
+./target/release/vpnctl limit check                       # baca /var/log/xray/access.log + /etc/kyt/limit
+./target/release/vpnctl limit check --log F --limit-dir D --config F --db-dir D --apply
+```
+
+- Port dari `files/limit-ip`: hitung **IP unik per user** dari token setelah `from` di access.log (bukan semua token — host tujuan seperti `tcp:x.com:443` tidak ikut dihitung), bandingkan dengan `/etc/kyt/limit/<proto>/ip/<user>`.
+- `--apply` menghapus user lewat `accounts::remove` (config + `.db` + file limit). Tidak me-restart xray (bash melakukannya); tidak mengirim notif Telegram.
+
+## Quota & limit SSH (tahap 5)
+
+```bash
+./target/release/vpnctl quota check [--proto vless] [--xray-bin /usr/local/bin/xray] [--apply]
+./target/release/vpnctl ssh sessions --log /var/log/auth.log
+./target/release/vpnctl ssh limit --log /var/log/auth.log --limit-dir /etc/kyt/limit [--apply]
+```
+
+- `quota check`: mengikuti `/etc/xray/limit.{vmess,vless,trojan}` — ambil `user>>>U>>>traffic>>>downlink` lewat
+  `xray api stats --server=127.0.0.1:10000`, tambahkan ke counter `/etc/limit/<proto>/<user>`, reset counter,
+  bandingkan dengan file kuota `/etc/<proto>/<user>` (byte). `--apply` menghapus user lewat `accounts::remove`
+  + file kuota/counter.
+- `ssh sessions`: port `menu/cekssh` — parsing `Accepted (password|publickey) for U from IP` (sshd) dan
+  `Password auth succeeded for 'U' from IP` (dropbear) dari auth.log, hanya untuk PID yang masih hidup.
+- `ssh limit`: port `files/limitssh-ip` — hitung sesi per user, bandingkan `/etc/kyt/limit/ssh/ip/<user>`;
+  `--apply` menjalankan `passwd -l U` lalu mengantre `passwd -u U` lewat `at now + 15 minutes`.
+- Tidak me-restart service dan tidak mengirim notif Telegram (itu tetap di skrip bash).
+
+## Status, expire, fix-json (tahap 6)
+
+```bash
+./target/release/vpnctl status [--db-dir /etc] [--config /etc/xray/config.json]
+./target/release/vpnctl expire [--apply] [--system]     # port menu/delexp
+./target/release/vpnctl fix-json [--apply]              # komentar # dibuang, JSON ketat, backup config.bak-<ts>
+```
+
+- `expire`: akun Xray (dari `.db`, format `YYYY-MM-DD`) dan akun SSH (format `"DD Mon, YYYY"`) yang tanggalnya lewat hari ini (UTC); `--apply` menghapus (xray via `accounts::remove`, ssh via `ssh::remove` + `--system` untuk `userdel`).
+- `fix-json`: membuang baris komentar `#` dari `/etc/xray/config.json` dan menulis ulang sebagai JSON ketat (9 inbound tetap), backup otomatis. Ini langkah prasyarat sebelum xray bisa start normal.
+- `status`: ringkasan jumlah akun per protokol, jumlah kedaluwarsa, status strict JSON config, dan jumlah port terpakai.
+
+## Menu interaktif (tahap 7)
+
+```bash
+./target/release/vpnctl menu [--config F] [--db-dir D]
+```
+
+Menu bernomor: 1 status, 2 daftar akun, 3 tambah xray, 4 hapus xray, 5 renew xray,
+6 tambah SSH, 7 hapus SSH, 8 limit IP, 9 quota (info), 10 expire, 11 fix-json, 12 port, q keluar.
+Prompt dibaca dari stdin sehingga bisa diuji dengan input berskrip (`printf '3\nvless\nbudi\n\n7\n10\n2\nq\n' | vpnctl menu`).
+Tambah xray juga membuat file kuota `/etc/<proto>/<user>` (byte) dan file limit IP
+`/etc/kyt/limit/<proto>/ip/<user>` seperti `menu/addvless`.
+
+## Perintah lain
+
+- `vpnctl ports` — daftar port yang terpakai (TCP listen + UDP bound, v4/v6), dibaca
+  langsung dari `/proc/net/tcp*` dan `/proc/net/udp*`, tanpa memanggil `ss`.
+- `vpnctl free <dari> <jumlah>` — port bebas pertama yang **tidak** ada di tabel di atas.
+- `vpnctl xray check [file]` — cek `/etc/xray/config.json`: apakah JSON ketat,
+  jumlah inbound, port/protokol/network/jumlah klien. Config lama memakai baris
+  penanda `#vless` dst. sehingga JSON-nya tidak valid; perintah ini melaporkan itu
+  dan tetap bisa membacanya setelah komentar dibuang.
+
+## Catatan
+
+- Port yang sudah dipakai di VPS ini antara lain `22, 53, 55, 80, 81, 109, 143, 222-1000,
+  1010, 1012, 1013, 1014, 1194, 2222, 2223, 3000, 3010, 3020, 3443, 8317, 8853, 8899`.
+  Jangan pilih port di rentang itu tanpa cek `vpnctl ports`.
+- `xray` saat ini `inactive` dan `/etc/xray/config.json` belum valid JSON —
+  itu kandidat utama perbaikan tahap 2.
+
+
+## Langkah live yang sudah dilakukan (2026-12-23)
+
+- Xray **v26.12.22** dipasang ke `/usr/local/bin/xray` (sebelumnya binary belum ada; zip diverifikasi SHA-256 `70d9c5ea…`).
+- `geoip.dat`/`geosite.dat` dari zip Xray membuat error `illegal ip rule: geoip:us … EOF`; diganti dengan rilis
+  **Loyalsoldier/v2ray-rules-dat** (sama seperti `main.sh`) di `/usr/local/share/xray/`.
+- `/etc/xray/config.json` dikonversi ke JSON ketat oleh `vpnctl fix-json --apply` (backup `config.bak-1798004218`).
+- `/var/log/xray/*` di-`chown www-data` (sebelumnya root, xray gagal dengan `permission denied`).
+- `xray` sekarang `enabled` + `active`, listen 10000–10008 (loopback); handshake `/vless` lewat 443 → **101 Switching Protocols**.
+- Uji akun: tambah `demo` (vless) → `xray run -test` OK → restart → hapus lagi → OK.

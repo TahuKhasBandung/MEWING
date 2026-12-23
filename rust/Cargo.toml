@@ -1,0 +1,17 @@
+[package]
+name = "vpnctl"
+version = "0.1.0"
+edition = "2021"
+description = "Rust port of MEWING VPN multi-protocol helper script (read-only first)"
+
+[[bin]]
+name = "vpnctl"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = "1"
+
+[profile.release]
+opt-level = "z"
+lto = true
+strip = true

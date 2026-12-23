@@ -13,6 +13,7 @@ mod ops;
 mod menu;
 mod pybridge;
 mod bw;
+mod card;
 mod sysinfo;
 mod selftest;
 
@@ -306,11 +307,38 @@ fn accounts_cmd(args: &[String]) {
             let user = need(f.user.clone(), "--user");
             let days = f.days.unwrap_or(30);
             match accounts::add(Path::new(&f.config), db_dir, &proto, &user, days, f.uuid.as_deref(), &f.quota, &f.iplimit, f.dry_run) {
-                Ok(m) => println!("{m}"),
+                Ok(m) => {
+                    println!("{m}");
+                    if !f.dry_run {
+                        let dom_file = std::env::var("VPNCTL_DOMAIN_FILE").unwrap_or_else(|_| "/etc/xray/domain".into());
+                        let www = std::env::var("VPNCTL_WWW_DIR").unwrap_or_else(|_| card::SAVE_DIR.into());
+                        let host = sysinfo::read_domain(Path::new(&dom_file));
+                        if !host.is_empty() {
+                            let out = std::io::stdout();
+                            let mut w = out.lock();
+                            if let Err(e) = card::print_after_add(&mut w, db_dir, &proto, &user, &host, &www) {
+                                let _ = writeln!(w, "(kartu akun gagal dibuat: {e})");
+                            }
+                        }
+                    }
+                }
                 Err(e) => {
                     eprintln!("gagal: {e}");
                     std::process::exit(1);
                 }
+            }
+        }
+        "card" => {
+            let proto = need(f.proto.clone(), "--proto");
+            let user = need(f.user.clone(), "--user");
+            let dom_file = std::env::var("VPNCTL_DOMAIN_FILE").unwrap_or_else(|_| "/etc/xray/domain".into());
+            let www = std::env::var("VPNCTL_WWW_DIR").unwrap_or_else(|_| card::SAVE_DIR.into());
+            let host = sysinfo::read_domain(Path::new(&dom_file));
+            let out = std::io::stdout();
+            let mut w = out.lock();
+            if let Err(e) = card::print_after_add(&mut w, db_dir, &proto, &user, &host, &www) {
+                eprintln!("gagal: {e}");
+                std::process::exit(1);
             }
         }
         "remove" => {

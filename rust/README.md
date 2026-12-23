@@ -18,6 +18,7 @@ yang aman: **baca-saja, tidak menyentuh service yang sedang jalan**.
 | 9 | jembatan Python (`pybridge`, `vpnctl py`, `vpnctl bot status\|run`) | selesai |
 | 10 | `vpnctl selftest` + instalasi binary ke `/usr/local/bin/vpnctl` | selesai |
 | 11 | menu dashboard gaya WIBU (info sistem, status service, jumlah akun, panel bandwidth, 20 item + submenu) | selesai |
+| 12 | kartu akun setelah create (Vmess/Vless/Trojan/Shadowsocks) + simpan ke web root (:81) | selesai |
 
 ## Build & jalan
 
@@ -187,3 +188,20 @@ tetap `f0a13a42…` sebelum/sesudah).
 - panel bandwidth `Today / Yesterday / Month / Total` dari `xray api statsquery` (state di `/var/lib/vpnctl/bw.json`,
   tahan restart xray — counter reset terdeteksi)
 - `src/sysinfo.rs`, `src/bw.rs` baru; `cargo test` 37 lulus
+
+
+## Kartu akun (tahap 12)
+
+Setelah `accounts add` (CLI maupun menu) otomatis mencetak kartu gaya WIBU:
+`◇━━◇ ⟨Vmess Account⟩`, Server/Tipe Paket/Limit Login/Remarks/Host Server,
+Port TLS `443,8443`, Port NTLS `80,8080,8880` (2086 tidak di-bind di script ini),
+UUID/Password, NetWork, Path, ServiceName, URL TLS / HTTP / gRPC, ⟨Link Save Account⟩, Expired Until.
+
+- File kartu ditulis ke `/var/www/html/<proto>-<user>.txt` → `https://<domain>:81/<proto>-<user>.txt`
+  (nginx listen 81 ssl, root /var/www/html).
+- Link dibangun di `src/card.rs`: vmess = base64 JSON v2rayN (net ws/grpc, tls tls/none),
+  vless = query `security=tls|none&type=ws|grpc&serviceName=...`, trojan = `trojan://pw@host:443?...`,
+  shadowsocks = `ss://base64(aes-128-gcm:pw)@host:443?plugin=v2ray-plugin;tls;host=...;path=...`.
+- `vpnctl accounts card --proto vmess --user Denji` → cetak ulang kartu + simpan ulang file.
+- Domain diambil dari `/etc/xray/domain` (override env `VPNCTL_DOMAIN_FILE`), web root env `VPNCTL_WWW_DIR`.
+- Diuji live: akun vmess `Denji` dibuat → klien Xray v26 lewat WS port 80 → `curl -x socks5` keluar IP 43.156.127.249, HTTP 200.

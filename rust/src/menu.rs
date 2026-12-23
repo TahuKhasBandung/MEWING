@@ -224,6 +224,11 @@ fn add_proto<R: BufRead, Wr: Write>(r: &mut R, w: &mut Wr, ctx: &Ctx, proto: &st
                     let _ = std::fs::write(dir.join(&user), format!("{l}\n"));
                 }
             }
+            let host = sysinfo::read_domain(&ctx.domain_file);
+            if !host.is_empty() {
+                let www = std::env::var("VPNCTL_WWW_DIR").unwrap_or_else(|_| crate::card::SAVE_DIR.into());
+                let _ = crate::card::print_after_add(w, &ctx.db_dir, proto, &user, &host, &www);
+            }
         }
         Err(e) => {
             let _ = writeln!(w, "GAGAL: {e}");

@@ -181,6 +181,18 @@ fn first_client(ctx: &Ctx) -> (String, String) {
     ("-".into(), "-".into())
 }
 
+const CG: &str = "\x1b[92m"; // green
+const CC: &str = "\x1b[96m"; // cyan
+const CY: &str = "\x1b[93m"; // yellow
+const CR: &str = "\x1b[91m"; // red
+const CGR: &str = "\x1b[90m"; // gray
+const CN: &str = "\x1b[0m"; // reset
+
+fn st_col(unit: &str) -> String {
+    let on = sysinfo::service_on(unit);
+    format!("{}{}{}", if on { CG } else { CR }, if on { "ON" } else { "OFF" }, CN)
+}
+
 fn draw<Wr: Write>(w: &mut Wr, ctx: &Ctx) {
     let geo = sysinfo::geo(&ctx.state_dir);
     let domain = sysinfo::read_domain(&ctx.domain_file);
@@ -201,32 +213,54 @@ fn draw<Wr: Write>(w: &mut Wr, ctx: &Ctx) {
         ("Uptime".into(), sysinfo::uptime_human()),
         ("IP VPS".into(), geo.ip),
         ("Waktu".into(), sysinfo::wib_time()),
-        ("Domain".into(), if domain.is_empty() { "-".into() } else { domain }),
+        ("Domain".into(), if domain.is_empty() { "-".into() } else { domain.clone() }),
         ("Nameserver".into(), sysinfo::nameserver()),
     ] {
         box_line(w, &format!("  {k:<11}: {v}"));
     }
     box_bottom(w);
     rule(w);
+    // status layanan berwarna
     let _ = writeln!(
         w,
-        "SSH: {}  DROPBEAR: {}  NGINX: {}  XRAY: {}  HAPROXY: {}",
-        onoff("ssh"),
-        onoff("dropbear"),
-        onoff("nginx"),
-        onoff("xray"),
-        onoff("haproxy")
+        " SSH: {}  DROPBEAR: {}  NGINX: {}  XRAY: {}  HAPROXY: {}",
+        st_col("ssh"),
+        st_col("dropbear"),
+        st_col("nginx"),
+        st_col("xray"),
+        st_col("haproxy")
     );
     rule(w);
     let c = counts(ctx);
+    let total: usize = c.iter().map(|(_, n)| n).sum();
     let _ = writeln!(
         w,
-        "{} : {}   {} : {}   {} : {}   {} : {}   {} : {}",
-        c[0].0, c[0].1, c[1].0, c[1].1, c[2].0, c[2].1, c[3].0, c[3].1, c[4].0, c[4].1
+        " {} {}  {} {}  {} {}  {} {}  {} {}   {}total: {}{}",
+        c[0].0, format!("{}{}{}", CG, c[0].1, CN),
+        c[1].0, format!("{}{}{}", CG, c[1].1, CN),
+        c[2].0, format!("{}{}{}", CG, c[2].1, CN),
+        c[3].0, format!("{}{}{}", CG, c[3].1, CN),
+        c[4].0, format!("{}{}{}", CG, c[4].1, CN),
+        CGR, total, CN
+    );
+    // info tambahan: cert + timer
+    let cert_txt = match sysinfo::cert_days_left(Path::new("/etc/xray/xray.crt")) {
+        Some(d) if d >= 0 => format!("{CG}{d} hari lagi{CN}"),
+        Some(d) => format!("{CR}kedaluwarsa {}{CN}", -d),
+        None => format!("{CGR}-{CN}"),
+    };
+    let tstate = |u: &str| if sysinfo::service_on(u) { format!("{CG}ON{CN}") } else { format!("{CGR}OFF{CN}") };
+    let _ = writeln!(
+        w,
+        " {CGR}Cert TLS:{CN} {}   {CGR}Timer:{CN} limit={} quota={} expire={}",
+        cert_txt,
+        tstate("vpnctl-limit.timer"),
+        tstate("vpnctl-quota.timer"),
+        tstate("vpnctl-expire.timer")
     );
     rule(w);
     let _ = writeln!(w);
-    let _ = writeln!(w, "Menu Options");
+    let _ = writeln!(w, "{CC} Menu Options{CN}  {CGR}(ketik nomor 01-20 lalu Enter){CN}");
     let items: [(&str, &str, &str, &str); 10] = [
         ("01", "SSH", "11", "Bot Telegram"),
         ("02", "Vmess", "12", "Limit IP"),
@@ -242,16 +276,80 @@ fn draw<Wr: Write>(w: &mut Wr, ctx: &Ctx) {
     for (l, ll, rn, rl) in items {
         let left = format!("[{l}] {ll}");
         let right = format!("[{rn}] {rl}");
-        let _ = writeln!(w, "{:<28}{}", left, right);
+        let _ = writeln!(w, " {:<28}{}", left, right);
     }
     rule(w);
     let (name, exp) = first_client(ctx);
-    let _ = writeln!(w, "Nama Client : {name}");
-    let _ = writeln!(w, "Expired Date: {exp}");
+    let _ = writeln!(w, " {CGR}Nama Client :{CN} {name}");
+    let _ = writeln!(w, " {CGR}Expired Date:{CN} {exp}");
     rule(w);
-    let _ = writeln!(w, "Today: {}   Yesterday: {}", bw::human(st.day_usage), bw::human(st.yesterday_usage(&today)));
-    let _ = writeln!(w, "Month: {}   Total: {}", bw::human(st.month_usage), bw::human(st.total));
+    let _ = writeln!(w, " Today: {}   Yesterday: {}", bw::human(st.day_usage), bw::human(st.yesterday_usage(&today)));
+    let _ = writeln!(w, " Month: {}   Total: {}", bw::human(st.month_usage), bw::human(st.total));
     rule(w);
+    let _ = writeln!(w, " {CGR}?{CN} = bantuan/penjelasan menu   {CGR}q{CN} = keluar   {CGR}Enter kosong{CN} = keluar");
+}
+
+/// Halaman bantuan dashboard.
+fn help_dashboard<Wr: Write>(w: &mut Wr) {
+    let _ = clear_ret(w);
+    rule(w);
+    let _ = writeln!(w, "{CC} BANTUAN / PENJELASAN MENU{CN}");
+    rule(w);
+    for (k, v) in [
+        ("01-05", "SSH / Vmess / Vless / Trojan / Shadowsocks — buka MANAGER layanan (12 aksi)"),
+        ("06", "SSHWS — status ws.service (SSH WebSocket via ePro)"),
+        ("07", "Dropbear — status & restart Dropbear (port 109/143)"),
+        ("08", "Domain — lihat / ganti domain (nanti perlu cert baru + reload)"),
+        ("09", "Quota — cek pemakaian kuota semua akun (xray api stats)"),
+        ("10", "Selftest — 11 cek sandbox: akun, ssh, quota, limit, backup, dll"),
+        ("11", "Bot Telegram — status bot kyt (python); bisa jalankan `python3 -m kyt`"),
+        ("12", "Limit IP — cek akun yang melebihi batas IP di access.log"),
+        ("13", "Backup & Restore — arsip /etc (xray, db akun, limit, bot) / restore"),
+        ("14", "Bandwidth — traffic hari ini, kemarin, bulan ini, total (dari stats xray)"),
+        ("15", "Running — ringkasan status akun + service ON/OFF"),
+        ("16", "Fix JSON — buang komentar # dari /etc/xray/config.json (cek dulu/apply)"),
+        ("17", "Port — jumlah port terpakai + contoh port bebas"),
+        ("18", "Expire — daftar akun kedaluwarsa (bisa langsung hapus)"),
+        ("19", "Autokill — nyala/matikan timer cek limit IP (vpnctl-limit.timer)"),
+        ("20", "Others Settings — clearlog, jalankan python, reboot VPS"),
+    ] {
+        let _ = writeln!(w, " {CG}[{k}]{CN} {v}");
+    }
+    rule(w);
+    let _ = writeln!(w, " {CY}Tips:{CN} setelah create akun, kartu + link muncul; tekan tombol apa saja untuk kembali.");
+    let _ = writeln!(w, " Di dalam MANAGER: angka 1-12 = aksi, {CG}x{CN} = kembali, {CG}?{CN} = bantuan MANAGER.");
+    rule(w);
+}
+
+fn help_manager<Wr: Write>(w: &mut Wr, proto: &str) {
+    let _ = clear_ret(w);
+    rule(w);
+    let _ = writeln!(w, "{CC} BANTUAN {} MANAGER{CN}", proto.to_uppercase());
+    rule(w);
+    for (k, v) in [
+        ("01 Create", "buat akun baru: user, uuid (kosong=acak), hari, quota GB (0=tanpa), limit IP (0=tanpa)"),
+        ("02 Trial", "akun Trial-XXXX otomatis; tanya menit; quota 1 GB; limit 1 IP; dihapus otomatis setelah menit habis"),
+        ("03 Renew", "perpanjang masa aktif akun (tanya user & jumlah hari)"),
+        ("04 Delete", "hapus akun dari config + database (+ restart xray)"),
+        ("05 Check Login", "xray: user yang terakhir muncul di access.log; SSH: sesi `who` yang aktif"),
+        ("06 List Member", "tampilkan semua akun protokol ini (exp, quota, limit IP)"),
+        ("07 List User Locked", "akun ada di DB tapi tidak aktif di config (SSH: passwd status L)"),
+        ("08 Lock", "nonaktifkan akun tanpa menghapus data (xray: lepas dari config; SSH: passwd -l)"),
+        ("09 Unlock", "aktifkan lagi akun yang di-lock dari data DB"),
+        ("10 Detail Account", "cetak kartu lengkap + link TLS/HTTP/gRPC + simpan ke :81"),
+        ("11 Change Limit IP", "ubah batas jumlah IP login akun"),
+        ("12 Change Limit Quota", "ubah kuota GB akun (0 = tanpa batas)"),
+    ] {
+        let _ = writeln!(w, " {CG}{k:<21}{CN} {v}");
+    }
+    rule(w);
+    let _ = writeln!(w, " {CGR}Tekan x untuk kembali ke dashboard, angka 1-12 untuk aksi.{CN}");
+    rule(w);
+}
+
+fn clear_ret<Wr: Write>(w: &mut Wr) -> std::io::Result<()> {
+    clear(w);
+    Ok(())
 }
 
 // --------------------------------------------------------------------------
@@ -267,16 +365,31 @@ fn list_proto<Wr: Write>(w: &mut Wr, ctx: &Ctx, proto: &str) {
     }
 }
 
-fn manager_frame<Wr: Write>(w: &mut Wr, title: &str) {
+const MANAGER_DESC: [&str; 12] = [
+    "buat akun baru (uuid, hari, quota, limit IP)",
+    "akun Trial-XXXX otomatis; input menit; auto-hapus",
+    "perpanjang masa aktif akun",
+    "hapus akun dari config + database",
+    "cek user terakhir di log / sesi SSH aktif",
+    "daftar semua akun protokol ini",
+    "akun di DB tapi nonaktif di config / passwd L",
+    "nonaktifkan akun tanpa menghapus data",
+    "aktifkan lagi akun yang di-lock",
+    "kartu lengkap + link TLS/HTTP/gRPC",
+    "ubah batas jumlah IP login",
+    "ubah kuota GB (0=tanpa batas)",
+];
+
+fn manager_frame<Wr: Write>(w: &mut Wr, title: &str, info: &str) {
     let _ = writeln!(w);
     rule(w);
-    let _ = writeln!(w, "{title}");
+    let _ = writeln!(w, "{CG}{title}{CN}   {CGR}{info}{CN}");
     rule(w);
     for (i, it) in MANAGER_ITEMS.iter().enumerate() {
-        let _ = writeln!(w, "[{:02}] {}", i + 1, it);
+        let _ = writeln!(w, "[{:02}] {:<20} {CGR}{}{CN}", i + 1, it, MANAGER_DESC[i]);
     }
     rule(w);
-    let _ = writeln!(w, "Input x or [ Ctrl+C ] » To-Exit");
+    let _ = writeln!(w, "{CY}Input x or [ Ctrl+C ] » To-Exit{CN}   {CGR}(? = bantuan){CN}");
     rule(w);
 }
 
@@ -363,13 +476,29 @@ fn seen_users(ctx: &Ctx, proto: &str) -> Vec<(String, String)> {
 fn proto_submenu<R: BufRead, Wr: Write>(r: &mut R, w: &mut Wr, ctx: &Ctx, proto: &str) {
     loop {
         clear(w);
-        manager_frame(w, &format!("{} MANAGER", proto.to_uppercase()));
+        let total = accounts::read_db(&ctx.db_dir, proto).len();
+        let locked = std::fs::read_to_string(&ctx.cfg)
+            .ok()
+            .and_then(|t| crate::parse_xray(&t).ok())
+            .map(|c| accounts::locked_users(&c, &ctx.db_dir, proto).len())
+            .unwrap_or(0);
+        manager_frame(w, &format!("{} MANAGER", proto.to_uppercase()), &format!("akun: {total} · locked: {locked} · ketik angka 1-12, x kembali, ? bantuan"));
         let ch = ask_prompt(r, w, "Select menu : ");
         if ch.eq_ignore_ascii_case("x") || ch.is_empty() {
             return;
         }
+        if ch == "?" {
+            help_manager(w, proto);
+            let _ = write!(w, "Press any key to back on menu");
+            let _ = w.flush();
+            let _ = ask(r);
+            continue;
+        }
         let Some(n) = parse_choice(&ch) else {
-            let _ = writeln!(w, "pilihan tidak dikenal");
+            let _ = writeln!(w, "{CR}pilihan tidak valid{CN} — pakai angka 1-12, x=kembali, ?=bantuan");
+            let _ = write!(w, "Press any key to back on menu");
+            let _ = w.flush();
+            let _ = ask(r);
             continue;
         };
         match n {
@@ -535,13 +664,24 @@ fn ssh_submenu<R: BufRead, Wr: Write>(r: &mut R, w: &mut Wr, ctx: &Ctx) {
     let db = ctx.db_dir.join("ssh/.ssh.db");
     loop {
         clear(w);
-        manager_frame(w, "SSH MANAGER");
+        let total = ssh::read_db(&db).len();
+        manager_frame(w, "SSH MANAGER", &format!("akun: {total} · ketik angka 1-12, x kembali, ? bantuan"));
         let ch = ask_prompt(r, w, "Select menu : ");
         if ch.eq_ignore_ascii_case("x") || ch.is_empty() {
             return;
         }
+        if ch == "?" {
+            help_manager(w, "SSH");
+            let _ = write!(w, "Press any key to back on menu");
+            let _ = w.flush();
+            let _ = ask(r);
+            continue;
+        }
         let Some(n) = parse_choice(&ch) else {
-            let _ = writeln!(w, "pilihan tidak dikenal");
+            let _ = writeln!(w, "{CR}pilihan tidak valid{CN} — pakai angka 1-12, x=kembali, ?=bantuan");
+            let _ = write!(w, "Press any key to back on menu");
+            let _ = w.flush();
+            let _ = ask(r);
             continue;
         };
         match n {
@@ -968,7 +1108,7 @@ fn step<R: BufRead, Wr: Write>(r: &mut R, w: &mut Wr, ctx: &Ctx, ch: &str) -> st
             }
         }
         _ => {
-            let _ = writeln!(w, "pilihan tidak dikenal");
+            let _ = writeln!(w, "{CR}pilihan tidak valid{CN} — pakai nomor 01-20, ? = bantuan, q = keluar");
         }
     }
     Ok(false)
@@ -984,6 +1124,13 @@ pub fn run_ctx<R: BufRead, Wr: Write>(r: &mut R, w: &mut Wr, ctx: &Ctx) -> std::
         let ch = ask(r);
         if ch.is_empty() {
             return Ok(()); // EOF
+        }
+        if ch == "?" {
+            help_dashboard(w);
+            let _ = write!(w, "Press any key to back on menu");
+            let _ = w.flush();
+            let _ = ask(r);
+            continue;
         }
         if step(r, w, ctx, &ch)? {
             return Ok(());
@@ -1138,6 +1285,19 @@ mod tests {
         let e = &accounts::read_db(&d, "vless")[0];
         assert_eq!(e.iplimit, "4");
         assert_eq!(e.quota, "8");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn help_pages_and_status_extras() {
+        let (c, d) = ctx();
+        let mut r = Cursor::new("?\n\n03\n?\n\nx\n\nq\n".as_bytes());
+        let mut out: Vec<u8> = Vec::new();
+        run_ctx(&mut r, &mut out, &c).unwrap();
+        let s = String::from_utf8_lossy(&out);
+        for n in ["BANTUAN / PENJELASAN MENU", "Cert TLS:", "Timer:", "BANTUAN VLESS MANAGER", "akun: 0", "buat akun baru"] {
+            assert!(s.contains(n), "missing {n:?} in:\n{s}");
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 }

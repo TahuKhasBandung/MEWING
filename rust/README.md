@@ -305,3 +305,12 @@ Flag `--early` berhenti setelah bagian tahap awal. Dry-run live: 15 tahap tampil
 - `vpnctl license [--url URL]` — cek `zta/permision` untuk IP publik VPS: baris `<ip> <x> <YYYY-MM-DD>`; hari ini < tanggal → ALLOWED (exit 0), selain itu DENIED (exit 1).
 - `vpnctl uninstall [--dry-run]` — port `files/uninstall.sh` (NoobzVpn-Server: stop/disable service, hapus unit, `/usr/bin/noobzvpns`, `/etc/noobzvpns`).
 - `src/extras.rs`; tests 50 lulus.
+
+
+### Petunjuk di dalam menu
+
+- Dashboard menampilkan status layanan berwarna (ON hijau / OFF merah), jumlah akun per protokol + total, **umur sertifikat TLS** (`Cert TLS: N hari lagi`), dan status timer (`limit/quota/expire`).
+- Setiap baris MANAGER diberi **deskripsi singkat** di sebelahnya, header menampilkan jumlah `akun` + `locked`.
+- Ketik `?` di dashboard → halaman **BANTUAN / PENJELASAN MENU** (arti tiap nomor 01–20).
+- Ketik `?` di dalam MANAGER → bantuan 12 aksi (Create…Change Limit Quota).
+- Input salah → pesan `pilihan tidak valid` + petunjuk; `x` = kembali, `q` = keluar.

@@ -145,3 +145,21 @@ pub fn service_on(unit: &str) -> bool {
         .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "active")
         .unwrap_or(false)
 }
+
+
+/// Days until the certificate in `crt` expires (None kalau file tidak ada / gagal parse).
+pub fn cert_days_left(crt: &Path) -> Option<i64> {
+    let out = Command::new("openssl")
+        .args(["x509", "-enddate", "-noout", "-in", &crt.to_string_lossy()])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let txt = String::from_utf8_lossy(&out.stdout).to_string();
+    let end = txt.trim().strip_prefix("notAfter=")?.to_string();
+    let secs = Command::new("date").args(["-d", &end, "+%s"]).output().ok()?;
+    let ts: i64 = String::from_utf8_lossy(&secs.stdout).trim().parse().ok()?;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs() as i64;
+    Some((ts - now) / 86400)
+}

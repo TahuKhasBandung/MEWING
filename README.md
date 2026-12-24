@@ -267,6 +267,15 @@ https://vpn.example.com:81/vmess-user.txt
 ◇━━━━━━━━━━━━━━━━━◇
 ```
 
+
+### Petunjuk di dalam menu
+
+- Dashboard menampilkan status layanan berwarna (ON hijau / OFF merah), jumlah akun per protokol + total, **umur sertifikat TLS** (`Cert TLS: N hari lagi`), dan status timer (`limit/quota/expire`).
+- Setiap baris MANAGER diberi **deskripsi singkat** di sebelahnya, header menampilkan jumlah `akun` + `locked`.
+- Ketik `?` di dashboard → halaman **BANTUAN / PENJELASAN MENU** (arti tiap nomor 01–20).
+- Ketik `?` di dalam MANAGER → bantuan 12 aksi (Create…Change Limit Quota).
+- Input salah → pesan `pilihan tidak valid` + petunjuk; `x` = kembali, `q` = keluar.
+
 ## Troubleshooting
 
 | Gejala | Penyebab & solusi |
